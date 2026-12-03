@@ -29,6 +29,30 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Diagnosticar AndroidManifest
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          p = Path("app/src/main/AndroidManifest.xml")
+          print("Arquivo encontrado:", p.exists())
+
+          if not p.exists():
+              raise SystemExit("ERRO: arquivo não encontrado")
+
+          conteudo = p.read_bytes()
+          print("Tamanho:", len(conteudo), "bytes")
+          print("Inicio do arquivo:", repr(conteudo[:100]))
+
+          try:
+              ET.fromstring(conteudo)
+              print("XML VALIDO")
+          except ET.ParseError as erro:
+              print("ERRO REAL DO XML:", erro)
+              raise
+          PY
+          
       - name: Compilar APK
         run: gradle assembleDebug
 
