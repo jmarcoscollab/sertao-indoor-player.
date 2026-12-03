@@ -1,1 +1,0 @@
-Pacote Sertão Indoor.
