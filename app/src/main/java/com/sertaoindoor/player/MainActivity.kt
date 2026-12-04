@@ -107,7 +107,7 @@ class MainActivity : Activity() {
         executor.execute {
             try {
                 val connection = URL(
-                    "$supabaseUrl/functions/v1/device-pair"
+                    "$supabaseUrl/functions/v1/dynamic-processor"
                 ).openConnection() as HttpURLConnection
 
                 connection.requestMethod = "POST"
