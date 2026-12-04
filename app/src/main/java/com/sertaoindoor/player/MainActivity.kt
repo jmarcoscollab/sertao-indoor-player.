@@ -1,4 +1,3 @@
-
 package com.sertaoindoor.player
 
 import android.app.Activity
@@ -14,6 +13,7 @@ import java.util.concurrent.Executors
 class MainActivity : Activity() {
 
     private val executor = Executors.newSingleThreadExecutor()
+
     private val supabaseUrl =
         "https://epptcultindwvzcbltgw.supabase.co"
 
@@ -26,8 +26,8 @@ class MainActivity : Activity() {
 
         window.decorView.systemUiVisibility =
             (View.SYSTEM_UI_FLAG_FULLSCREEN
-            or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-            or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -54,7 +54,7 @@ class MainActivity : Activity() {
             hint = "Digite o código de ativação"
             textSize = 20f
             gravity = Gravity.CENTER
-            singleLine = true
+            setSingleLine(true)
             setTextColor(0xFFFFFFFF.toInt())
             setHintTextColor(0xFFBBBBBB.toInt())
         }
@@ -62,7 +62,9 @@ class MainActivity : Activity() {
         activateButton = Button(this).apply {
             text = "ATIVAR TV"
             textSize = 18f
-            setOnClickListener { activateDevice() }
+            setOnClickListener {
+                activateDevice()
+            }
         }
 
         status = TextView(this).apply {
@@ -112,6 +114,7 @@ class MainActivity : Activity() {
                 connection.connectTimeout = 15000
                 connection.readTimeout = 15000
                 connection.doOutput = true
+
                 connection.setRequestProperty(
                     "Content-Type", "application/json"
                 )
@@ -125,10 +128,12 @@ class MainActivity : Activity() {
                 }
 
                 val responseCode = connection.responseCode
+
                 val stream = if (responseCode in 200..299) {
                     connection.inputStream
                 } else {
                     connection.errorStream
+                        ?: throw Exception("Erro HTTP: $responseCode")
                 }
 
                 val response = stream.bufferedReader().use {
@@ -140,7 +145,8 @@ class MainActivity : Activity() {
                 if (responseCode !in 200..299) {
                     throw Exception(
                         JSONObject(response).optString(
-                            "error", "Código inválido ou erro no servidor."
+                            "error",
+                            "Código inválido ou erro no servidor."
                         )
                     )
                 }
@@ -149,7 +155,9 @@ class MainActivity : Activity() {
                 val token = result.optString("device_token", "")
 
                 if (token.isEmpty()) {
-                    throw Exception("O servidor não retornou o token da TV.")
+                    throw Exception(
+                        "O servidor não retornou o token da TV."
+                    )
                 }
 
                 getSharedPreferences(
@@ -175,5 +183,10 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        executor.shutdown()
+        super.onDestroy()
     }
 }
