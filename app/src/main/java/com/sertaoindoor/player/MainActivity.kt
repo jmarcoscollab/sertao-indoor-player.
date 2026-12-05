@@ -3,7 +3,6 @@ package com.sertaoindoor.player
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.graphics.BitmapFactory
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -19,6 +18,15 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
+import androidx.media3.ui.AspectRatioFrameLayout
+
 class MainActivity : Activity() {
 
     private val executor = Executors.newSingleThreadExecutor()
@@ -27,14 +35,19 @@ class MainActivity : Activity() {
     private val supabaseUrl =
         "https://epptcultindwvzcbltgw.supabase.co"
 
+    // Substitua pelo valor da chave pública anon do Supabase.
+    private val supabaseAnonKey =
+        "COLE_AQUI_SUA_CHAVE_PUBLICA_ANON"
+
     private lateinit var root: FrameLayout
-    private lateinit var videoView: VideoView
+    private lateinit var playerView: PlayerView
     private lateinit var imageView: ImageView
     private lateinit var status: TextView
     private lateinit var activationPanel: LinearLayout
     private lateinit var codeInput: EditText
     private lateinit var activateButton: Button
 
+    private var exoPlayer: ExoPlayer? = null
     private var deviceToken: String? = null
     private var playlist = JSONArray()
     private var currentIndex = 0
@@ -75,8 +88,10 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.BLACK)
         }
 
-        videoView = VideoView(this).apply {
+        playerView = PlayerView(this).apply {
             visibility = View.GONE
+            useController = false
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             setBackgroundColor(Color.BLACK)
         }
 
@@ -89,7 +104,7 @@ class MainActivity : Activity() {
         )
 
         root.addView(
-            videoView,
+            playerView,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -297,7 +312,7 @@ class MainActivity : Activity() {
                 )
 
                 connection.setRequestProperty(
-                    "apikey", "SUA_SUPABASE_ANON_KEY"
+                    "apikey", supabaseAnonKey
                 )
 
                 val responseCode = connection.responseCode
@@ -382,8 +397,13 @@ class MainActivity : Activity() {
         }
         imageTimer = null
 
-        videoView.stopPlayback()
-        videoView.visibility = View.GONE
+        exoPlayer?.let {
+            playerView.player = null
+            it.release()
+        }
+
+        exoPlayer = null
+        playerView.visibility = View.GONE
 
         imageView.setImageDrawable(null)
         imageView.visibility = View.GONE
@@ -444,10 +464,16 @@ class MainActivity : Activity() {
                     "Authorization", "Bearer $token"
                 )
 
+                connection.setRequestProperty(
+                    "apikey", supabaseAnonKey
+                )
+
                 val responseCode = connection.responseCode
 
                 if (responseCode !in 200..299) {
-                    throw Exception("Erro ao baixar imagem: $responseCode")
+                    throw Exception(
+                        "Erro ao baixar imagem: $responseCode"
+                    )
                 }
 
                 val bitmap = connection.inputStream.use {
@@ -490,32 +516,60 @@ class MainActivity : Activity() {
 
         try {
             imageView.visibility = View.GONE
-            videoView.visibility = View.VISIBLE
+            playerView.visibility = View.VISIBLE
 
-            videoView.setVideoURI(
-                Uri.parse(mediaUrl),
-                mapOf("Authorization" to "Bearer $token")
+            val headers = mapOf(
+                "Authorization" to "Bearer $token",
+                "apikey" to supabaseAnonKey
             )
 
-            videoView.setOnPreparedListener { player ->
-                player.isLooping = false
-                player.start()
-            }
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setDefaultRequestProperties(headers)
+                .setConnectTimeoutMs(20000)
+                .setReadTimeoutMs(60000)
 
-            videoView.setOnCompletionListener {
-                nextMedia()
-            }
+            val mediaSourceFactory =
+                DefaultMediaSourceFactory(httpFactory)
 
-            videoView.setOnErrorListener { _, _, _ ->
-                status.text = "Erro ao reproduzir vídeo."
-                handler.postDelayed({
-                    nextMedia()
-                }, 3000)
-                true
-            }
+            val player = ExoPlayer.Builder(this)
+                .setMediaSourceFactory(mediaSourceFactory)
+                .build()
+
+            exoPlayer = player
+            playerView.player = player
+
+            player.addListener(object : Player.Listener {
+
+                override fun onPlaybackStateChanged(
+                    playbackState: Int
+                ) {
+                    if (playbackState == Player.STATE_ENDED) {
+                        nextMedia()
+                    }
+                }
+
+                override fun onPlayerError(
+                    error: PlaybackException
+                ) {
+                    status.text =
+                        "Erro no vídeo: ${error.message ?: "falha de reprodução"}"
+
+                    handler.postDelayed({
+                        nextMedia()
+                    }, 3000)
+                }
+            })
+
+            player.setMediaItem(
+                MediaItem.fromUri(mediaUrl)
+            )
+
+            player.prepare()
+            player.playWhenReady = true
 
         } catch (e: Exception) {
             status.text = "Erro no vídeo: ${e.message}"
+
             handler.postDelayed({
                 nextMedia()
             }, 3000)
@@ -540,10 +594,8 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
 
-        try {
-            videoView.stopPlayback()
-        } catch (_: Exception) {
-        }
+        exoPlayer?.release()
+        exoPlayer = null
 
         executor.shutdownNow()
         super.onDestroy()
