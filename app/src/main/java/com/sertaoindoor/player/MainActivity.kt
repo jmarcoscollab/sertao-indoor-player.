@@ -37,7 +37,7 @@ class MainActivity : Activity() {
 
     // Substitua pelo valor da chave pública anon do Supabase.
     private val supabaseAnonKey =
-        "COLE_AQUI_SUA_CHAVE_PUBLICA_ANON"
+        "sb_publishable_bqXmr5LMfG9EpNRGUVok7A_hoZ0DbBe"
 
     private lateinit var root: FrameLayout
     private lateinit var playerView: PlayerView
