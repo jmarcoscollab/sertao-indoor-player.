@@ -1,10 +1,19 @@
 package com.sertaoindoor.player
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.*
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -13,13 +22,26 @@ import java.util.concurrent.Executors
 class MainActivity : Activity() {
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val handler = Handler(Looper.getMainLooper())
 
     private val supabaseUrl =
         "https://epptcultindwvzcbltgw.supabase.co"
 
+    private lateinit var root: FrameLayout
+    private lateinit var videoView: VideoView
+    private lateinit var imageView: ImageView
     private lateinit var status: TextView
+    private lateinit var activationPanel: LinearLayout
     private lateinit var codeInput: EditText
     private lateinit var activateButton: Button
+
+    private var deviceToken: String? = null
+    private var playlist = JSONArray()
+    private var currentIndex = 0
+    private var imageTimer: Runnable? = null
+    private var lastPlaylistSignature = ""
+
+    private val pollInterval = 60_000L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -29,7 +51,69 @@ class MainActivity : Activity() {
                 or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                 or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
 
-        val layout = LinearLayout(this).apply {
+        createInterface()
+
+        deviceToken = getSharedPreferences(
+            "sertao_indoor", MODE_PRIVATE
+        ).getString("device_token", null)
+
+        if (!deviceToken.isNullOrEmpty()) {
+            activationPanel.visibility = View.GONE
+            status.text = "TV ativada. Conectando..."
+            startPlayer()
+        }
+    }
+
+    private fun createInterface() {
+        root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+        }
+
+        imageView = ImageView(this).apply {
+            visibility = View.GONE
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+        }
+
+        videoView = VideoView(this).apply {
+            visibility = View.GONE
+            setBackgroundColor(Color.BLACK)
+        }
+
+        root.addView(
+            imageView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        root.addView(
+            videoView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        status = TextView(this).apply {
+            text = "Aguardando ativação"
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(12, 8, 12, 8)
+            background = ColorDrawable(0x99000000.toInt())
+        }
+
+        val statusParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM
+        )
+
+        root.addView(status, statusParams)
+
+        activationPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(40, 30, 40, 30)
@@ -39,7 +123,8 @@ class MainActivity : Activity() {
         val title = TextView(this).apply {
             text = "SERTÃO INDOOR"
             textSize = 30f
-            setTextColor(0xFFFFFFFF.toInt())
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
         }
 
@@ -55,7 +140,7 @@ class MainActivity : Activity() {
             textSize = 20f
             gravity = Gravity.CENTER
             setSingleLine(true)
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(Color.WHITE)
             setHintTextColor(0xFFBBBBBB.toInt())
         }
 
@@ -67,30 +152,19 @@ class MainActivity : Activity() {
             }
         }
 
-        status = TextView(this).apply {
-            text = "Aguardando ativação"
-            textSize = 16f
-            gravity = Gravity.CENTER
-            setTextColor(0xFFFFFFFF.toInt())
-        }
+        activationPanel.addView(title)
+        activationPanel.addView(subtitle)
+        activationPanel.addView(codeInput)
+        activationPanel.addView(activateButton)
 
-        layout.addView(title)
-        layout.addView(subtitle)
-        layout.addView(codeInput)
-        layout.addView(activateButton)
-        layout.addView(status)
+        val panelParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        )
 
-        setContentView(layout)
+        root.addView(activationPanel, panelParams)
 
-        val savedToken = getSharedPreferences(
-            "sertao_indoor", MODE_PRIVATE
-        ).getString("device_token", null)
-
-        if (!savedToken.isNullOrEmpty()) {
-            codeInput.visibility = View.GONE
-            activateButton.visibility = View.GONE
-            status.text = "TV já ativada. Preparando conexão..."
-        }
+        setContentView(root)
     }
 
     private fun activateDevice() {
@@ -171,9 +245,10 @@ class MainActivity : Activity() {
                     .apply()
 
                 runOnUiThread {
-                    codeInput.visibility = View.GONE
-                    activateButton.visibility = View.GONE
-                    status.text = "TV ativada com sucesso!"
+                    deviceToken = token
+                    activationPanel.visibility = View.GONE
+                    status.text = "TV ativada. Carregando anúncios..."
+                    startPlayer()
                 }
 
             } catch (e: Exception) {
@@ -185,8 +260,292 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun startPlayer() {
+        if (deviceToken.isNullOrEmpty()) return
+
+        status.text = "Buscando programação..."
+        loadPlaylist()
+        schedulePolling()
+    }
+
+    private fun schedulePolling() {
+        handler.removeCallbacksAndMessages(null)
+
+        handler.postDelayed(object : Runnable {
+            override fun run() {
+                loadPlaylist()
+                handler.postDelayed(this, pollInterval)
+            }
+        }, pollInterval)
+    }
+
+    private fun loadPlaylist() {
+        val token = deviceToken ?: return
+
+        executor.execute {
+            try {
+                val connection = URL(
+                    "$supabaseUrl/functions/v1/device-playlist"
+                ).openConnection() as HttpURLConnection
+
+                connection.requestMethod = "GET"
+                connection.connectTimeout = 20000
+                connection.readTimeout = 30000
+
+                connection.setRequestProperty(
+                    "Authorization", "Bearer $token"
+                )
+
+                connection.setRequestProperty(
+                    "apikey", "SUA_SUPABASE_ANON_KEY"
+                )
+
+                val responseCode = connection.responseCode
+
+                val stream = if (responseCode in 200..299) {
+                    connection.inputStream
+                } else {
+                    connection.errorStream
+                        ?: throw Exception("Erro HTTP: $responseCode")
+                }
+
+                val response = stream.bufferedReader().use {
+                    it.readText()
+                }
+
+                connection.disconnect()
+
+                if (responseCode !in 200..299) {
+                    throw Exception(
+                        JSONObject(response).optString(
+                            "error", "Erro ao buscar programação"
+                        )
+                    )
+                }
+
+                val result = JSONObject(response)
+                val newPlaylist = result.optJSONArray("playlist")
+                    ?: JSONArray()
+
+                val device = result.optJSONObject("device")
+
+                val orientation = device?.optString(
+                    "orientation", "landscape"
+                ) ?: "landscape"
+
+                val signature = newPlaylist.toString()
+
+                runOnUiThread {
+                    applyOrientation(orientation)
+
+                    if (signature != lastPlaylistSignature) {
+                        lastPlaylistSignature = signature
+                        playlist = newPlaylist
+                        currentIndex = 0
+
+                        if (playlist.length() > 0) {
+                            playCurrent()
+                        } else {
+                            showEmptyPlaylist()
+                        }
+                    } else if (playlist.length() == 0) {
+                        showEmptyPlaylist()
+                    }
+                }
+
+            } catch (e: Exception) {
+                runOnUiThread {
+                    status.text = "Erro de conexão: ${e.message}"
+                }
+            }
+        }
+    }
+
+    private fun applyOrientation(orientation: String) {
+        requestedOrientation = when (orientation.lowercase()) {
+            "vertical", "portrait" ->
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+
+            else ->
+                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+    }
+
+    private fun showEmptyPlaylist() {
+        stopCurrentMedia()
+        status.text = "Nenhum anúncio na programação."
+    }
+
+    private fun stopCurrentMedia() {
+        imageTimer?.let {
+            handler.removeCallbacks(it)
+        }
+        imageTimer = null
+
+        videoView.stopPlayback()
+        videoView.visibility = View.GONE
+
+        imageView.setImageDrawable(null)
+        imageView.visibility = View.GONE
+    }
+
+    private fun playCurrent() {
+        if (playlist.length() == 0) {
+            showEmptyPlaylist()
+            return
+        }
+
+        if (currentIndex >= playlist.length()) {
+            currentIndex = 0
+        }
+
+        val item = playlist.optJSONObject(currentIndex)
+
+        if (item == null) {
+            nextMedia()
+            return
+        }
+
+        val mediaUrl = item.optString("media_url", "")
+        val mediaType = item.optString("media_type", "")
+        val title = item.optString("title", "Anúncio")
+        val duration = item.optInt("duration_seconds", 10)
+            .coerceAtLeast(1)
+
+        if (mediaUrl.isEmpty()) {
+            status.text = "Mídia sem endereço: $title"
+            nextMedia()
+            return
+        }
+
+        stopCurrentMedia()
+        status.text = "Reproduzindo: $title"
+
+        when (mediaType.lowercase()) {
+            "image" -> playImage(mediaUrl, duration)
+            "video" -> playVideo(mediaUrl)
+            else -> nextMedia()
+        }
+    }
+
+    private fun playImage(mediaUrl: String, duration: Int) {
+        val token = deviceToken ?: return
+
+        executor.execute {
+            try {
+                val connection = URL(mediaUrl)
+                    .openConnection() as HttpURLConnection
+
+                connection.requestMethod = "GET"
+                connection.connectTimeout = 20000
+                connection.readTimeout = 60000
+
+                connection.setRequestProperty(
+                    "Authorization", "Bearer $token"
+                )
+
+                val responseCode = connection.responseCode
+
+                if (responseCode !in 200..299) {
+                    throw Exception("Erro ao baixar imagem: $responseCode")
+                }
+
+                val bitmap = connection.inputStream.use {
+                    BitmapFactory.decodeStream(it)
+                }
+
+                connection.disconnect()
+
+                if (bitmap == null) {
+                    throw Exception("Não foi possível abrir a imagem.")
+                }
+
+                runOnUiThread {
+                    imageView.setImageBitmap(bitmap)
+                    imageView.visibility = View.VISIBLE
+
+                    val timer = Runnable {
+                        nextMedia()
+                    }
+
+                    imageTimer = timer
+                    handler.postDelayed(
+                        timer, duration * 1000L
+                    )
+                }
+
+            } catch (e: Exception) {
+                runOnUiThread {
+                    status.text = "Erro na imagem: ${e.message}"
+                    handler.postDelayed({
+                        nextMedia()
+                    }, 3000)
+                }
+            }
+        }
+    }
+
+    private fun playVideo(mediaUrl: String) {
+        val token = deviceToken ?: return
+
+        try {
+            imageView.visibility = View.GONE
+            videoView.visibility = View.VISIBLE
+
+            videoView.setVideoURI(
+                Uri.parse(mediaUrl),
+                mapOf("Authorization" to "Bearer $token")
+            )
+
+            videoView.setOnPreparedListener { player ->
+                player.isLooping = false
+                player.start()
+            }
+
+            videoView.setOnCompletionListener {
+                nextMedia()
+            }
+
+            videoView.setOnErrorListener { _, _, _ ->
+                status.text = "Erro ao reproduzir vídeo."
+                handler.postDelayed({
+                    nextMedia()
+                }, 3000)
+                true
+            }
+
+        } catch (e: Exception) {
+            status.text = "Erro no vídeo: ${e.message}"
+            handler.postDelayed({
+                nextMedia()
+            }, 3000)
+        }
+    }
+
+    private fun nextMedia() {
+        imageTimer?.let {
+            handler.removeCallbacks(it)
+        }
+        imageTimer = null
+
+        currentIndex++
+
+        if (currentIndex >= playlist.length()) {
+            currentIndex = 0
+        }
+
+        playCurrent()
+    }
+
     override fun onDestroy() {
-        executor.shutdown()
+        handler.removeCallbacksAndMessages(null)
+
+        try {
+            videoView.stopPlayback()
+        } catch (_: Exception) {
+        }
+
+        executor.shutdownNow()
         super.onDestroy()
     }
 }
