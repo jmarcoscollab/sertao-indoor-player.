@@ -1,8 +1,8 @@
-
 package com.sertaoindoor.player
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.Handler
@@ -47,12 +47,27 @@ class MainActivity : Activity() {
     private lateinit var codeInput: EditText
     private lateinit var activateButton: Button
 
+    // Player de vídeo atual
     private var exoPlayer: ExoPlayer? = null
+
+    // Player do próximo vídeo
+    private var nextVideoPlayer: ExoPlayer? = null
+
     private var deviceToken: String? = null
     private var playlist = JSONArray()
     private var currentIndex = 0
+
     private var imageTimer: Runnable? = null
     private var lastPlaylistSignature = ""
+
+    // Próxima imagem carregada antecipadamente
+    private var preloadedBitmap: Bitmap? = null
+    private var preloadedImageIndex = -1
+
+    // Índice do próximo vídeo preparado
+    private var preloadedVideoIndex = -1
+
+    private var playbackGeneration = 0
 
     private val pollInterval = 60_000L
 
@@ -357,6 +372,9 @@ class MainActivity : Activity() {
 
                     if (signature != lastPlaylistSignature) {
                         lastPlaylistSignature = signature
+
+                        clearPreloadedMedia()
+
                         playlist = newPlaylist
                         currentIndex = 0
 
@@ -389,8 +407,20 @@ class MainActivity : Activity() {
         }
     }
 
+    // Remove somente os conteúdos que estavam pré-carregados.
+    private fun clearPreloadedMedia() {
+        nextVideoPlayer?.release()
+        nextVideoPlayer = null
+
+        preloadedVideoIndex = -1
+        preloadedBitmap = null
+        preloadedImageIndex = -1
+    }
+
     private fun showEmptyPlaylist() {
         stopCurrentMedia()
+        clearPreloadedMedia()
+
         status.text = "Nenhum anúncio na programação."
         status.visibility = View.VISIBLE
     }
@@ -399,13 +429,15 @@ class MainActivity : Activity() {
         imageTimer?.let {
             handler.removeCallbacks(it)
         }
+
         imageTimer = null
 
-        // Reaproveita o player para reduzir o intervalo entre vídeos.
         exoPlayer?.let {
-            it.stop()
-            it.clearMediaItems()
+            playerView.player = null
+            it.release()
         }
+
+        exoPlayer = null
 
         playerView.visibility = View.GONE
 
@@ -423,6 +455,10 @@ class MainActivity : Activity() {
             currentIndex = 0
         }
 
+        playbackGeneration++
+
+        val generation = playbackGeneration
+
         val item = playlist.optJSONObject(currentIndex)
 
         if (item == null) {
@@ -439,181 +475,213 @@ class MainActivity : Activity() {
         if (mediaUrl.isEmpty()) {
             status.text = "Mídia sem endereço: $title"
             status.visibility = View.VISIBLE
-            nextMedia()
+
+            handler.postDelayed({
+                if (generation == playbackGeneration) {
+                    nextMedia()
+                }
+            }, 1000)
+
             return
         }
 
-        // Esconde o nome e a barra inferior durante os anúncios.
         status.visibility = View.GONE
 
         stopCurrentMedia()
 
         when (mediaType.lowercase()) {
-            "image" -> playImage(mediaUrl, duration)
+            "image" -> playImage(mediaUrl, duration, generation)
             "video" -> playVideo(mediaUrl)
             else -> nextMedia()
         }
     }
 
-    private fun playImage(mediaUrl: String, duration: Int) {
-        val token = deviceToken ?: return
+    // Faz o download de uma imagem.
+    private fun downloadBitmap(mediaUrl: String): Bitmap {
+        val token = deviceToken
+            ?: throw Exception("TV não ativada.")
+
+        val connection = URL(mediaUrl)
+            .openConnection() as HttpURLConnection
+
+        connection.requestMethod = "GET"
+        connection.connectTimeout = 20000
+        connection.readTimeout = 60000
+
+        connection.setRequestProperty(
+            "Authorization", "Bearer $token"
+        )
+
+        connection.setRequestProperty(
+            "apikey", supabaseAnonKey
+        )
+
+        val responseCode = connection.responseCode
+
+        if (responseCode !in 200..299) {
+            connection.disconnect()
+            throw Exception("Erro ao baixar imagem: $responseCode")
+        }
+
+        val bitmap = connection.inputStream.use {
+            BitmapFactory.decodeStream(it)
+        }
+
+        connection.disconnect()
+
+        return bitmap
+            ?: throw Exception("Não foi possível abrir a imagem.")
+    }
+
+    private fun playImage(
+        mediaUrl: String,
+        duration: Int,
+        generation: Int
+    ) {
+        // Verifica se a imagem já foi carregada antecipadamente.
+        val cachedBitmap =
+            if (preloadedImageIndex == currentIndex) {
+                preloadedBitmap
+            } else {
+                null
+            }
+
+        if (cachedBitmap != null) {
+            preloadedBitmap = null
+            preloadedImageIndex = -1
+
+            showImage(cachedBitmap, duration, generation)
+            return
+        }
+
+        val imageIndex = currentIndex
 
         executor.execute {
             try {
-                val connection = URL(mediaUrl)
-                    .openConnection() as HttpURLConnection
-
-                connection.requestMethod = "GET"
-                connection.connectTimeout = 20000
-                connection.readTimeout = 60000
-
-                connection.setRequestProperty(
-                    "Authorization", "Bearer $token"
-                )
-
-                connection.setRequestProperty(
-                    "apikey", supabaseAnonKey
-                )
-
-                val responseCode = connection.responseCode
-
-                if (responseCode !in 200..299) {
-                    throw Exception(
-                        "Erro ao baixar imagem: $responseCode"
-                    )
-                }
-
-                val bitmap = connection.inputStream.use {
-                    BitmapFactory.decodeStream(it)
-                }
-
-                connection.disconnect()
-
-                if (bitmap == null) {
-                    throw Exception("Não foi possível abrir a imagem.")
-                }
+                val bitmap = downloadBitmap(mediaUrl)
 
                 runOnUiThread {
-                    imageView.setImageBitmap(bitmap)
-                    imageView.visibility = View.VISIBLE
-                    status.visibility = View.GONE
-
-                    val timer = Runnable {
-                        nextMedia()
+                    if (generation != playbackGeneration) {
+                        return@runOnUiThread
                     }
 
-                    imageTimer = timer
-                    handler.postDelayed(
-                        timer, duration * 1000L
-                    )
+                    showImage(bitmap, duration, generation)
                 }
 
             } catch (e: Exception) {
                 runOnUiThread {
-                    status.text = "Erro na imagem: ${e.message}"
-                    status.visibility = View.VISIBLE
+                    if (generation == playbackGeneration) {
+                        status.text = "Erro na imagem: ${e.message}"
+                        status.visibility = View.VISIBLE
 
-                    handler.postDelayed({
-                        nextMedia()
-                    }, 3000)
+                        handler.postDelayed({
+                            if (generation == playbackGeneration) {
+                                nextMedia()
+                            }
+                        }, 2000)
+                    }
                 }
             }
         }
     }
 
-    private fun playVideo(mediaUrl: String) {
-        val token = deviceToken ?: return
+    private fun showImage(
+        bitmap: Bitmap,
+        duration: Int,
+        generation: Int
+    ) {
+        if (generation != playbackGeneration) return
 
-        try {
-            imageView.visibility = View.GONE
-            playerView.visibility = View.VISIBLE
-            status.visibility = View.GONE
+        playerView.visibility = View.GONE
 
-            val player = exoPlayer ?: run {
-                val headers = mapOf(
-                    "Authorization" to "Bearer $token",
-                    "apikey" to supabaseAnonKey
-                )
+        imageView.setImageBitmap(bitmap)
+        imageView.visibility = View.VISIBLE
 
-                val httpFactory = DefaultHttpDataSource.Factory()
-                    .setDefaultRequestProperties(headers)
-                    .setConnectTimeoutMs(20000)
-                    .setReadTimeoutMs(60000)
+        status.visibility = View.GONE
 
-                val mediaSourceFactory =
-                    DefaultMediaSourceFactory(httpFactory)
+        // Enquanto a imagem atual aparece, prepara a próxima.
+        preloadNextMedia()
 
-                ExoPlayer.Builder(this)
-                    .setMediaSourceFactory(mediaSourceFactory)
-                    .build()
-                    .also { newPlayer ->
+        val timer = Runnable {
+            if (generation == playbackGeneration) {
+                nextMedia()
+            }
+        }
 
-                        exoPlayer = newPlayer
-                        playerView.player = newPlayer
+        imageTimer = timer
 
-                        newPlayer.addListener(object : Player.Listener {
+        handler.postDelayed(
+            timer,
+            duration * 1000L
+        )
+    }
 
-                            override fun onPlaybackStateChanged(
-                                playbackState: Int
-                            ) {
-                                if (playbackState == Player.STATE_ENDED) {
-                                    nextMedia()
-                                }
-                            }
+    // Cria e prepara um player de vídeo.
+    private fun createVideoPlayer(mediaUrl: String): ExoPlayer {
+        val token = deviceToken
+            ?: throw Exception("TV não ativada.")
 
-                            override fun onPlayerError(
-                                error: PlaybackException
-                            ) {
-                                status.text =
-                                    "Erro no vídeo: ${error.message ?: "falha de reprodução"}"
+        val headers = mapOf(
+            "Authorization" to "Bearer $token",
+            "apikey" to supabaseAnonKey
+        )
 
-                                status.visibility = View.VISIBLE
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setDefaultRequestProperties(headers)
+            .setConnectTimeoutMs(20000)
+            .setReadTimeoutMs(60000)
 
-                                handler.postDelayed({
-                                    nextMedia()
-                                }, 3000)
-                            }
-                        })
-                    }
+        val mediaSourceFactory =
+            DefaultMediaSourceFactory(httpFactory)
+
+        val player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()
+
+        player.addListener(object : Player.Listener {
+
+            override fun onPlaybackStateChanged(
+                playbackState: Int
+            ) {
+                if (
+                    playbackState == Player.STATE_ENDED &&
+                    exoPlayer === player
+                ) {
+                    nextMedia()
+                }
             }
 
-            player.setMediaItem(MediaItem.fromUri(mediaUrl))
-            player.prepare()
-            player.playWhenReady = true
+            override fun onPlayerError(
+                error: PlaybackException
+            ) {
+                // Se o erro ocorreu no player antecipado,
+                // descarta-o para tentar carregar novamente.
+                if (nextVideoPlayer === player) {
+                    nextVideoPlayer = null
+                    preloadedVideoIndex = -1
+                    player.release()
+                    return
+                }
 
-        } catch (e: Exception) {
-            status.text = "Erro no vídeo: ${e.message}"
-            status.visibility = View.VISIBLE
+                if (exoPlayer === player) {
+                    status.text =
+                        "Erro no vídeo: ${error.message ?: "falha de reprodução"}"
 
-            handler.postDelayed({
-                nextMedia()
-            }, 3000)
-        }
+                    status.visibility = View.VISIBLE
+
+                    handler.postDelayed({
+                        if (exoPlayer === player) {
+                            nextMedia()
+                        }
+                    }, 2000)
+                }
+            }
+        })
+
+        player.setMediaItem(MediaItem.fromUri(mediaUrl))
+        player.prepare()
+
+        return player
     }
 
-    private fun nextMedia() {
-        imageTimer?.let {
-            handler.removeCallbacks(it)
-        }
-        imageTimer = null
-
-        currentIndex++
-
-        if (currentIndex >= playlist.length()) {
-            currentIndex = 0
-        }
-
-        playCurrent()
-    }
-
-    override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
-
-        exoPlayer?.release()
-        exoPlayer = null
-
-        executor.shutdownNow()
-        super.onDestroy()
-    }
-}
-
+    private fun playVideo(
