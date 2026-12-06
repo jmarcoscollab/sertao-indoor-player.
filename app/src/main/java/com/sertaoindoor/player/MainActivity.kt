@@ -684,4 +684,144 @@ class MainActivity : Activity() {
         return player
     }
 
-    private fun playVideo(
+    
+    private fun playVideo(mediaUrl: String) {
+        val index = currentIndex
+
+        try {
+            val player = if (
+                preloadedVideoIndex == index &&
+                nextVideoPlayer != null
+            ) {
+                val prepared = nextVideoPlayer!!
+                nextVideoPlayer = null
+                preloadedVideoIndex = -1
+                prepared
+            } else {
+                createVideoPlayer(mediaUrl)
+            }
+
+            exoPlayer = player
+            imageView.visibility = View.GONE
+            playerView.player = player
+            playerView.visibility = View.VISIBLE
+            status.visibility = View.GONE
+
+            player.playWhenReady = true
+            preloadNextMedia()
+
+        } catch (e: Exception) {
+            status.text = "Erro ao iniciar vídeo: ${e.message}"
+            status.visibility = View.VISIBLE
+
+            handler.postDelayed({
+                if (exoPlayer == null) {
+                    nextMedia()
+                }
+            }, 2000)
+        }
+    }
+
+    private fun preloadNextMedia() {
+        if (playlist.length() <= 1) return
+
+        val nextIndex = (currentIndex + 1) % playlist.length()
+        val item = playlist.optJSONObject(nextIndex) ?: return
+        val mediaUrl = item.optString("media_url", "")
+        val mediaType = item.optString("media_type", "").lowercase()
+
+        if (mediaUrl.isEmpty()) return
+
+        when (mediaType) {
+            "image" -> {
+                nextVideoPlayer?.release()
+                nextVideoPlayer = null
+                preloadedVideoIndex = -1
+
+                if (preloadedImageIndex == nextIndex &&
+                    preloadedBitmap != null
+                ) return
+
+                preloadedImageIndex = nextIndex
+                preloadedBitmap = null
+
+                executor.execute {
+                    try {
+                        val bitmap = downloadBitmap(mediaUrl)
+
+                        runOnUiThread {
+                            if (currentIndex != nextIndex) {
+                                preloadedBitmap = bitmap
+                                preloadedImageIndex = nextIndex
+                            }
+                        }
+                    } catch (_: Exception) {
+                        runOnUiThread {
+                            if (preloadedImageIndex == nextIndex) {
+                                preloadedImageIndex = -1
+                                preloadedBitmap = null
+                            }
+                        }
+                    }
+                }
+            }
+
+            "video" -> {
+                preloadedBitmap = null
+                preloadedImageIndex = -1
+
+                if (preloadedVideoIndex == nextIndex &&
+                    nextVideoPlayer != null
+                ) return
+
+                nextVideoPlayer?.release()
+                nextVideoPlayer = null
+                preloadedVideoIndex = -1
+
+                try {
+                    val preparedPlayer = createVideoPlayer(mediaUrl)
+                    nextVideoPlayer = preparedPlayer
+                    preloadedVideoIndex = nextIndex
+                } catch (_: Exception) {
+                    nextVideoPlayer = null
+                    preloadedVideoIndex = -1
+                }
+            }
+        }
+    }
+
+    private fun nextMedia() {
+        if (playlist.length() == 0) {
+            showEmptyPlaylist()
+            return
+        }
+
+        imageTimer?.let {
+            handler.removeCallbacks(it)
+        }
+        imageTimer = null
+
+        currentIndex = (currentIndex + 1) % playlist.length()
+        playCurrent()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+
+        imageTimer?.let {
+            handler.removeCallbacks(it)
+        }
+        imageTimer = null
+
+        exoPlayer?.release()
+        exoPlayer = null
+
+        nextVideoPlayer?.release()
+        nextVideoPlayer = null
+
+        executor.shutdownNow()
+
+        super.onDestroy()
+    }
+}
+
