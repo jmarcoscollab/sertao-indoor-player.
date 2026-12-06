@@ -1,3 +1,4 @@
+
 package com.sertaoindoor.player
 
 import android.app.Activity
@@ -35,7 +36,6 @@ class MainActivity : Activity() {
     private val supabaseUrl =
         "https://epptcultindwvzcbltgw.supabase.co"
 
-    // Substitua pelo valor da chave pública anon do Supabase.
     private val supabaseAnonKey =
         "sb_publishable_bqXmr5LMfG9EpNRGUVok7A_hoZ0DbBe"
 
@@ -279,6 +279,8 @@ class MainActivity : Activity() {
         if (deviceToken.isNullOrEmpty()) return
 
         status.text = "Buscando programação..."
+        status.visibility = View.VISIBLE
+
         loadPlaylist()
         schedulePolling()
     }
@@ -371,6 +373,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 runOnUiThread {
                     status.text = "Erro de conexão: ${e.message}"
+                    status.visibility = View.VISIBLE
                 }
             }
         }
@@ -389,6 +392,7 @@ class MainActivity : Activity() {
     private fun showEmptyPlaylist() {
         stopCurrentMedia()
         status.text = "Nenhum anúncio na programação."
+        status.visibility = View.VISIBLE
     }
 
     private fun stopCurrentMedia() {
@@ -397,12 +401,12 @@ class MainActivity : Activity() {
         }
         imageTimer = null
 
+        // Reaproveita o player para reduzir o intervalo entre vídeos.
         exoPlayer?.let {
-            playerView.player = null
-            it.release()
+            it.stop()
+            it.clearMediaItems()
         }
 
-        exoPlayer = null
         playerView.visibility = View.GONE
 
         imageView.setImageDrawable(null)
@@ -434,12 +438,15 @@ class MainActivity : Activity() {
 
         if (mediaUrl.isEmpty()) {
             status.text = "Mídia sem endereço: $title"
+            status.visibility = View.VISIBLE
             nextMedia()
             return
         }
 
+        // Esconde o nome e a barra inferior durante os anúncios.
+        status.visibility = View.GONE
+
         stopCurrentMedia()
-        status.text = "Reproduzindo: $title"
 
         when (mediaType.lowercase()) {
             "image" -> playImage(mediaUrl, duration)
@@ -489,6 +496,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     imageView.setImageBitmap(bitmap)
                     imageView.visibility = View.VISIBLE
+                    status.visibility = View.GONE
 
                     val timer = Runnable {
                         nextMedia()
@@ -503,6 +511,8 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 runOnUiThread {
                     status.text = "Erro na imagem: ${e.message}"
+                    status.visibility = View.VISIBLE
+
                     handler.postDelayed({
                         nextMedia()
                     }, 3000)
@@ -517,58 +527,63 @@ class MainActivity : Activity() {
         try {
             imageView.visibility = View.GONE
             playerView.visibility = View.VISIBLE
+            status.visibility = View.GONE
 
-            val headers = mapOf(
-                "Authorization" to "Bearer $token",
-                "apikey" to supabaseAnonKey
-            )
+            val player = exoPlayer ?: run {
+                val headers = mapOf(
+                    "Authorization" to "Bearer $token",
+                    "apikey" to supabaseAnonKey
+                )
 
-            val httpFactory = DefaultHttpDataSource.Factory()
-                .setDefaultRequestProperties(headers)
-                .setConnectTimeoutMs(20000)
-                .setReadTimeoutMs(60000)
+                val httpFactory = DefaultHttpDataSource.Factory()
+                    .setDefaultRequestProperties(headers)
+                    .setConnectTimeoutMs(20000)
+                    .setReadTimeoutMs(60000)
 
-            val mediaSourceFactory =
-                DefaultMediaSourceFactory(httpFactory)
+                val mediaSourceFactory =
+                    DefaultMediaSourceFactory(httpFactory)
 
-            val player = ExoPlayer.Builder(this)
-                .setMediaSourceFactory(mediaSourceFactory)
-                .build()
+                ExoPlayer.Builder(this)
+                    .setMediaSourceFactory(mediaSourceFactory)
+                    .build()
+                    .also { newPlayer ->
 
-            exoPlayer = player
-            playerView.player = player
+                        exoPlayer = newPlayer
+                        playerView.player = newPlayer
 
-            player.addListener(object : Player.Listener {
+                        newPlayer.addListener(object : Player.Listener {
 
-                override fun onPlaybackStateChanged(
-                    playbackState: Int
-                ) {
-                    if (playbackState == Player.STATE_ENDED) {
-                        nextMedia()
+                            override fun onPlaybackStateChanged(
+                                playbackState: Int
+                            ) {
+                                if (playbackState == Player.STATE_ENDED) {
+                                    nextMedia()
+                                }
+                            }
+
+                            override fun onPlayerError(
+                                error: PlaybackException
+                            ) {
+                                status.text =
+                                    "Erro no vídeo: ${error.message ?: "falha de reprodução"}"
+
+                                status.visibility = View.VISIBLE
+
+                                handler.postDelayed({
+                                    nextMedia()
+                                }, 3000)
+                            }
+                        })
                     }
-                }
+            }
 
-                override fun onPlayerError(
-                    error: PlaybackException
-                ) {
-                    status.text =
-                        "Erro no vídeo: ${error.message ?: "falha de reprodução"}"
-
-                    handler.postDelayed({
-                        nextMedia()
-                    }, 3000)
-                }
-            })
-
-            player.setMediaItem(
-                MediaItem.fromUri(mediaUrl)
-            )
-
+            player.setMediaItem(MediaItem.fromUri(mediaUrl))
             player.prepare()
             player.playWhenReady = true
 
         } catch (e: Exception) {
             status.text = "Erro no vídeo: ${e.message}"
+            status.visibility = View.VISIBLE
 
             handler.postDelayed({
                 nextMedia()
@@ -601,3 +616,4 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 }
+a
