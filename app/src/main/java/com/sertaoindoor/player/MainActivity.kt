@@ -1,3 +1,4 @@
+
 package com.sertaoindoor.player
 
 import android.app.Activity
@@ -1024,3 +1025,4 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 }
+
