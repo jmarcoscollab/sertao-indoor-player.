@@ -2,7 +2,6 @@ package com.sertaoindoor.player
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.Handler
@@ -10,6 +9,9 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.*
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebResourceRequest
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -42,32 +44,18 @@ class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private lateinit var playerView: PlayerView
     private lateinit var imageView: ImageView
+    private lateinit var webView: WebView
     private lateinit var status: TextView
     private lateinit var activationPanel: LinearLayout
     private lateinit var codeInput: EditText
     private lateinit var activateButton: Button
 
-    // Player de vídeo atual
     private var exoPlayer: ExoPlayer? = null
-
-    // Player do próximo vídeo
-    private var nextVideoPlayer: ExoPlayer? = null
-
     private var deviceToken: String? = null
     private var playlist = JSONArray()
     private var currentIndex = 0
-
     private var imageTimer: Runnable? = null
     private var lastPlaylistSignature = ""
-
-    // Próxima imagem carregada antecipadamente
-    private var preloadedBitmap: Bitmap? = null
-    private var preloadedImageIndex = -1
-
-    // Índice do próximo vídeo preparado
-    private var preloadedVideoIndex = -1
-
-    private var playbackGeneration = 0
 
     private val pollInterval = 60_000L
 
@@ -103,6 +91,28 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.BLACK)
         }
 
+        webView = WebView(this).apply {
+            visibility = View.GONE
+            setBackgroundColor(Color.BLACK)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.loadsImagesAutomatically = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val scheme = request?.url?.scheme?.lowercase()
+                    return scheme != "http" && scheme != "https"
+                }
+                override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {
+                    if (request?.isForMainFrame == true) {
+                        status.text = "Erro ao abrir página: ${error?.description ?: "falha de conexão"}"
+                        status.visibility = View.VISIBLE
+                        handler.postDelayed({ nextMedia() }, 3000)
+                    }
+                }
+            }
+        }
+
         playerView = PlayerView(this).apply {
             visibility = View.GONE
             useController = false
@@ -117,6 +127,8 @@ class MainActivity : Activity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
+
+        root.addView(webView,FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,FrameLayout.LayoutParams.MATCH_PARENT))
 
         root.addView(
             playerView,
@@ -372,9 +384,6 @@ class MainActivity : Activity() {
 
                     if (signature != lastPlaylistSignature) {
                         lastPlaylistSignature = signature
-
-                        clearPreloadedMedia()
-
                         playlist = newPlaylist
                         currentIndex = 0
 
@@ -407,20 +416,8 @@ class MainActivity : Activity() {
         }
     }
 
-    // Remove somente os conteúdos que estavam pré-carregados.
-    private fun clearPreloadedMedia() {
-        nextVideoPlayer?.release()
-        nextVideoPlayer = null
-
-        preloadedVideoIndex = -1
-        preloadedBitmap = null
-        preloadedImageIndex = -1
-    }
-
     private fun showEmptyPlaylist() {
         stopCurrentMedia()
-        clearPreloadedMedia()
-
         status.text = "Nenhum anúncio na programação."
         status.visibility = View.VISIBLE
     }
@@ -429,17 +426,17 @@ class MainActivity : Activity() {
         imageTimer?.let {
             handler.removeCallbacks(it)
         }
-
         imageTimer = null
 
+        // Reaproveita o player para reduzir o intervalo entre vídeos.
         exoPlayer?.let {
-            playerView.player = null
-            it.release()
+            it.stop()
+            it.clearMediaItems()
         }
 
-        exoPlayer = null
-
         playerView.visibility = View.GONE
+        webView.stopLoading()
+        webView.visibility = View.GONE
 
         imageView.setImageDrawable(null)
         imageView.visibility = View.GONE
@@ -455,10 +452,6 @@ class MainActivity : Activity() {
             currentIndex = 0
         }
 
-        playbackGeneration++
-
-        val generation = playbackGeneration
-
         val item = playlist.optJSONObject(currentIndex)
 
         if (item == null) {
@@ -472,356 +465,103 @@ class MainActivity : Activity() {
         val duration = item.optInt("duration_seconds", 10)
             .coerceAtLeast(1)
 
-        if (mediaUrl.isEmpty()) {
+        if (mediaUrl.isEmpty() && mediaType.lowercase() != "weather") {
             status.text = "Mídia sem endereço: $title"
             status.visibility = View.VISIBLE
-
-            handler.postDelayed({
-                if (generation == playbackGeneration) {
-                    nextMedia()
-                }
-            }, 1000)
-
+            nextMedia()
             return
         }
 
+        // Esconde o nome e a barra inferior durante os anúncios.
         status.visibility = View.GONE
 
         stopCurrentMedia()
 
         when (mediaType.lowercase()) {
-            "image" -> playImage(mediaUrl, duration, generation)
+            "image" -> playImage(mediaUrl, duration)
             "video" -> playVideo(mediaUrl)
+            "web" -> playWeb(item.optString("web_url", mediaUrl), duration)
+            "weather" -> playWeather(duration)
             else -> nextMedia()
         }
     }
 
-    // Faz o download de uma imagem.
-    private fun downloadBitmap(mediaUrl: String): Bitmap {
-        val token = deviceToken
-            ?: throw Exception("TV não ativada.")
-
-        val connection = URL(mediaUrl)
-            .openConnection() as HttpURLConnection
-
-        connection.requestMethod = "GET"
-        connection.connectTimeout = 20000
-        connection.readTimeout = 60000
-
-        connection.setRequestProperty(
-            "Authorization", "Bearer $token"
-        )
-
-        connection.setRequestProperty(
-            "apikey", supabaseAnonKey
-        )
-
-        val responseCode = connection.responseCode
-
-        if (responseCode !in 200..299) {
-            connection.disconnect()
-            throw Exception("Erro ao baixar imagem: $responseCode")
-        }
-
-        val bitmap = connection.inputStream.use {
-            BitmapFactory.decodeStream(it)
-        }
-
-        connection.disconnect()
-
-        return bitmap
-            ?: throw Exception("Não foi possível abrir a imagem.")
-    }
-
-    private fun playImage(
-        mediaUrl: String,
-        duration: Int,
-        generation: Int
-    ) {
-        // Verifica se a imagem já foi carregada antecipadamente.
-        val cachedBitmap =
-            if (preloadedImageIndex == currentIndex) {
-                preloadedBitmap
-            } else {
-                null
-            }
-
-        if (cachedBitmap != null) {
-            preloadedBitmap = null
-            preloadedImageIndex = -1
-
-            showImage(cachedBitmap, duration, generation)
-            return
-        }
-
-        val imageIndex = currentIndex
+    private fun playImage(mediaUrl: String, duration: Int) {
+        val token = deviceToken ?: return
 
         executor.execute {
             try {
-                val bitmap = downloadBitmap(mediaUrl)
+                val connection = URL(mediaUrl)
+                    .openConnection() as HttpURLConnection
+
+                connection.requestMethod = "GET"
+                connection.connectTimeout = 20000
+                connection.readTimeout = 60000
+
+                connection.setRequestProperty(
+                    "Authorization", "Bearer $token"
+                )
+
+                connection.setRequestProperty(
+                    "apikey", supabaseAnonKey
+                )
+
+                val responseCode = connection.responseCode
+
+                if (responseCode !in 200..299) {
+                    throw Exception(
+                        "Erro ao baixar imagem: $responseCode"
+                    )
+                }
+
+                val bitmap = connection.inputStream.use {
+                    BitmapFactory.decodeStream(it)
+                }
+
+                connection.disconnect()
+
+                if (bitmap == null) {
+                    throw Exception("Não foi possível abrir a imagem.")
+                }
 
                 runOnUiThread {
-                    if (generation != playbackGeneration) {
-                        return@runOnUiThread
+                    imageView.setImageBitmap(bitmap)
+                    imageView.visibility = View.VISIBLE
+                    status.visibility = View.GONE
+
+                    val timer = Runnable {
+                        nextMedia()
                     }
 
-                    showImage(bitmap, duration, generation)
+                    imageTimer = timer
+                    handler.postDelayed(
+                        timer, duration * 1000L
+                    )
                 }
 
             } catch (e: Exception) {
                 runOnUiThread {
-                    if (generation == playbackGeneration) {
-                        status.text = "Erro na imagem: ${e.message}"
-                        status.visibility = View.VISIBLE
-
-                        handler.postDelayed({
-                            if (generation == playbackGeneration) {
-                                nextMedia()
-                            }
-                        }, 2000)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun showImage(
-        bitmap: Bitmap,
-        duration: Int,
-        generation: Int
-    ) {
-        if (generation != playbackGeneration) return
-
-        playerView.visibility = View.GONE
-
-        imageView.setImageBitmap(bitmap)
-        imageView.visibility = View.VISIBLE
-
-        status.visibility = View.GONE
-
-        // Enquanto a imagem atual aparece, prepara a próxima.
-        preloadNextMedia()
-
-        val timer = Runnable {
-            if (generation == playbackGeneration) {
-                nextMedia()
-            }
-        }
-
-        imageTimer = timer
-
-        handler.postDelayed(
-            timer,
-            duration * 1000L
-        )
-    }
-
-    // Cria e prepara um player de vídeo.
-    private fun createVideoPlayer(mediaUrl: String): ExoPlayer {
-        val token = deviceToken
-            ?: throw Exception("TV não ativada.")
-
-        val headers = mapOf(
-            "Authorization" to "Bearer $token",
-            "apikey" to supabaseAnonKey
-        )
-
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setDefaultRequestProperties(headers)
-            .setConnectTimeoutMs(20000)
-            .setReadTimeoutMs(60000)
-
-        val mediaSourceFactory =
-            DefaultMediaSourceFactory(httpFactory)
-
-        val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .build()
-
-        player.addListener(object : Player.Listener {
-
-            override fun onPlaybackStateChanged(
-                playbackState: Int
-            ) {
-                if (
-                    playbackState == Player.STATE_ENDED &&
-                    exoPlayer === player
-                ) {
-                    nextMedia()
-                }
-            }
-
-            override fun onPlayerError(
-                error: PlaybackException
-            ) {
-                // Se o erro ocorreu no player antecipado,
-                // descarta-o para tentar carregar novamente.
-                if (nextVideoPlayer === player) {
-                    nextVideoPlayer = null
-                    preloadedVideoIndex = -1
-                    player.release()
-                    return
-                }
-
-                if (exoPlayer === player) {
-                    status.text =
-                        "Erro no vídeo: ${error.message ?: "falha de reprodução"}"
-
+                    status.text = "Erro na imagem: ${e.message}"
                     status.visibility = View.VISIBLE
 
                     handler.postDelayed({
-                        if (exoPlayer === player) {
-                            nextMedia()
-                        }
-                    }, 2000)
-                }
-            }
-        })
-
-        player.setMediaItem(MediaItem.fromUri(mediaUrl))
-        player.prepare()
-
-        return player
-    }
-
-    
-    private fun playVideo(mediaUrl: String) {
-        val index = currentIndex
-
-        try {
-            val player = if (
-                preloadedVideoIndex == index &&
-                nextVideoPlayer != null
-            ) {
-                val prepared = nextVideoPlayer!!
-                nextVideoPlayer = null
-                preloadedVideoIndex = -1
-                prepared
-            } else {
-                createVideoPlayer(mediaUrl)
-            }
-
-            exoPlayer = player
-            imageView.visibility = View.GONE
-            playerView.player = player
-            playerView.visibility = View.VISIBLE
-            status.visibility = View.GONE
-
-            player.playWhenReady = true
-            preloadNextMedia()
-
-        } catch (e: Exception) {
-            status.text = "Erro ao iniciar vídeo: ${e.message}"
-            status.visibility = View.VISIBLE
-
-            handler.postDelayed({
-                if (exoPlayer == null) {
-                    nextMedia()
-                }
-            }, 2000)
-        }
-    }
-
-    private fun preloadNextMedia() {
-        if (playlist.length() <= 1) return
-
-        val nextIndex = (currentIndex + 1) % playlist.length()
-        val item = playlist.optJSONObject(nextIndex) ?: return
-        val mediaUrl = item.optString("media_url", "")
-        val mediaType = item.optString("media_type", "").lowercase()
-
-        if (mediaUrl.isEmpty()) return
-
-        when (mediaType) {
-            "image" -> {
-                nextVideoPlayer?.release()
-                nextVideoPlayer = null
-                preloadedVideoIndex = -1
-
-                if (preloadedImageIndex == nextIndex &&
-                    preloadedBitmap != null
-                ) return
-
-                preloadedImageIndex = nextIndex
-                preloadedBitmap = null
-
-                executor.execute {
-                    try {
-                        val bitmap = downloadBitmap(mediaUrl)
-
-                        runOnUiThread {
-                            if (currentIndex != nextIndex) {
-                                preloadedBitmap = bitmap
-                                preloadedImageIndex = nextIndex
-                            }
-                        }
-                    } catch (_: Exception) {
-                        runOnUiThread {
-                            if (preloadedImageIndex == nextIndex) {
-                                preloadedImageIndex = -1
-                                preloadedBitmap = null
-                            }
-                        }
-                    }
-                }
-            }
-
-            "video" -> {
-                preloadedBitmap = null
-                preloadedImageIndex = -1
-
-                if (preloadedVideoIndex == nextIndex &&
-                    nextVideoPlayer != null
-                ) return
-
-                nextVideoPlayer?.release()
-                nextVideoPlayer = null
-                preloadedVideoIndex = -1
-
-                try {
-                    val preparedPlayer = createVideoPlayer(mediaUrl)
-                    nextVideoPlayer = preparedPlayer
-                    preloadedVideoIndex = nextIndex
-                } catch (_: Exception) {
-                    nextVideoPlayer = null
-                    preloadedVideoIndex = -1
+                        nextMedia()
+                    }, 3000)
                 }
             }
         }
     }
 
-    private fun nextMedia() {
-        if (playlist.length() == 0) {
-            showEmptyPlaylist()
-            return
-        }
-
-        imageTimer?.let {
-            handler.removeCallbacks(it)
-        }
-        imageTimer = null
-
-        currentIndex = (currentIndex + 1) % playlist.length()
-        playCurrent()
+    private fun playWeb(pageUrl: String, duration: Int) {
+        val parsed = try { java.net.URL(pageUrl) } catch (_: Exception) { null }
+        if (parsed == null || (parsed.protocol != "http" && parsed.protocol != "https")) { status.text="Endereço de site inválido.";status.visibility=View.VISIBLE;handler.postDelayed({nextMedia()},2000);return }
+        imageView.visibility=View.GONE;playerView.visibility=View.GONE;webView.visibility=View.VISIBLE;status.visibility=View.GONE
+        webView.loadUrl(pageUrl)
+        val timer=Runnable{nextMedia()};imageTimer=timer;handler.postDelayed(timer,duration*1000L)
     }
 
-    override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
-
-        imageTimer?.let {
-            handler.removeCallbacks(it)
-        }
-        imageTimer = null
-
-        exoPlayer?.release()
-        exoPlayer = null
-
-        nextVideoPlayer?.release()
-        nextVideoPlayer = null
-
-        executor.shutdownNow()
-
-        super.onDestroy()
-    }
-}
-
+    private fun playWeather(duration: Int) {
+        imageView.visibility=View.GONE;playerView.visibility=View.GONE;webView.visibility=View.VISIBLE;status.visibility=View.GONE
+        val html = """<!doctype html><html lang="pt-BR"><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta charset="utf-8"><style>
+        *{box-sizing:border-box}body{margin:0;color:white;font-family:Arial;background:linear-gradient(135deg,#10283b,#176b83)}.screen{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:4vh 5vw}.place{font-size:3.2vw;letter-spacing:.08em;text-transform:uppercase}.temp{font-size:19vw;font-weight:bold;line-height:1.05;margin:1vh}.desc{font-size:3vw}.grid{display:flex;gap:2vw;margin-top:5vh;width:100%;justify-content:center}.tile{background:#ffffff20;border:1px solid #ffffff30;border-radius:18px;padding:2.5vh 2vw;text-align:center;min-width:22vw}.label{font-size:1.8vw}.value{font-size:3.2vw;font-weight:bold;margin-top:1vh}.updated{font-size:1.5vw;margin-top:3vh}</style></head><body><main class="screen"><div class="place">Lagoa Grande · Pernambuco</div><div class="temp" id="temp">--°</div><div class="desc" id="desc">Carregando previsão do tempo...</div><div class="grid"><div class="tile"><div class="label">Sensação térmica</div><div class="value" id="feels">--°</div></div><div class="tile"><div class="label">Umidade</div><div class="value" id="humidity">--%</div></div><div class="tile"><div class="label">Vento</div><div class="value" id="wind">-- km/h</div></div></div><div class="updated" id="updated">Atualizando...</div></main><script>
+        const labels={0:'Céu limpo',1:'Predominantemente limpo',2:'Parcialmente nublado',3:'Nublado',45:'Neblina',48:'Neblina com geada',51:'Garoa leve',53:'Garoa moderada',55:'Garoa intensa',61:'Chuva fraca',63:'Chuva moderada',65:'Chuva forte',80:'P
