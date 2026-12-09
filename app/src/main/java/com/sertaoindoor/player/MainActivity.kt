@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private lateinit var playerView: PlayerView
     private lateinit var imageView: ImageView
     private lateinit var webView: WebView
+    private var weatherPanel: LinearLayout? = null
     private lateinit var status: TextView
     private lateinit var activationPanel: LinearLayout
     private lateinit var codeInput: EditText
@@ -437,6 +438,8 @@ class MainActivity : Activity() {
         playerView.visibility = View.GONE
         webView.stopLoading()
         webView.visibility = View.GONE
+        weatherPanel?.let { root.removeView(it) }
+        weatherPanel = null
 
         imageView.setImageDrawable(null)
         imageView.visibility = View.GONE
@@ -561,6 +564,53 @@ class MainActivity : Activity() {
     }
 
     private fun playWeather(duration: Int) {
-        imageView.visibility=View.GONE;playerView.visibility=View.GONE;webView.visibility=View.VISIBLE;status.visibility=View.GONE
-        val html = String(
-            android.util.Base64.decode("PCFkb2N0eXBlIGh0bWw+PGh0bWwgbGFuZz0icHQtQlIiPjxoZWFkPjxtZXRhIG5hbWU9InZpZXdwb3J0IiBjb250ZW50PSJ3aWR0aD1kZXZpY2Utd2lkdGgsaW5pdGlhbC1zY2FsZT0xIj48bWV0YSBjaGFyc2V0PSJ1dGYtOCI+PHN0eWxlPgoqe2JveC1zaXppbmc6Ym9yZGVyLWJveH1ib2R5e21hcmdpbjowO2NvbG9yOndoaXRlO2ZvbnQtZmFtaWx5OkFyaWFsO2JhY2tncm91bmQ6bGluZWFyLWdyYWRpZW50KDEzNWRlZywjMTAyODNiLCMxNzZiODMpfS5zY3JlZW57bWluLWhlaWdodDoxMDB2aDtkaXNwbGF5OmZsZXg7ZmxleC1kaXJlY3Rpb246Y29sdW1uO2FsaWduLWl0ZW1zOmNlbnRlcjtqdXN0aWZ5LWNvbnRlbnQ6Y2VudGVyO3BhZGRpbmc6NHZoIDV2d30ucGxhY2V7Zm9udC1zaXplOjMuMnZ3O2xldHRlci1zcGFjaW5nOi4wOGVtO3RleHQtdHJhbnNmb3JtOnVwcGVyY2FzZX0udGVtcHtmb250LXNpemU6MTl2dztmb250LXdlaWdodDpib2xkO2xpbmUtaGVpZ2h0OjEuMDU7bWFyZ2luOjF2aH0uZGVzY3tmb250LXNpemU6M3Z3fS5ncmlke2Rpc3BsYXk6ZmxleDtnYXA6MnZ3O21hcmdpbi10b3A6NXZoO3dpZHRoOjEwMCU7anVzdGlmeS1jb250ZW50OmNlbnRlcn0udGlsZXtiYWNrZ3JvdW5kOiNmZmZmZmYyMDtib3JkZXI6MXB4IHNvbGlkICNmZmZmZmYzMDtib3JkZXItcmFkaXVzOjE4cHg7cGFkZGluZzoyLjV2aCAydnc7dGV4dC1hbGlnbjpjZW50ZXI7bWluLXdpZHRoOjIydnd9LmxhYmVse2ZvbnQtc2l6ZToxLjh2d30udmFsdWV7Zm9udC1zaXplOjMuMnZ3O2ZvbnQtd2VpZ2h0OmJvbGQ7bWFyZ2luLXRvcDoxdmh9LnVwZGF0ZWR7Zm9udC1zaXplOjEuNXZ3O21hcmdpbi10b3A6M3ZofTwvc3R5bGU+PC9oZWFkPjxib2R5PjxtYWluIGNsYXNzPSJzY3JlZW4iPjxkaXYgY2xhc3M9InBsYWNlIj5MYWdvYSBHcmFuZGUgwrcgUGVybmFtYnVjbzwvZGl2PjxkaXYgY2xhc3M9InRlbXAiIGlkPSJ0ZW1wIj4tLcKwPC9kaXY+PGRpdiBjbGFzcz0iZGVzYyIgaWQ9ImRlc2MiPkNhcnJlZ2FuZG8gcHJldmlzw6NvIGRvIHRlbXBvLi4uPC9kaXY+PGRpdiBjbGFzcz0iZ3JpZCI+PGRpdiBjbGFzcz0idGlsZSI+PGRpdiBjbGFzcz0ibGFiZWwiPlNlbnNhw6fDo28gdMOpcm1pY2E8L2Rpdj48ZGl2IGNsYXNzPSJ2YWx1ZSIgaWQ9ImZlZWxzIj4tLcKwPC9kaXY+PC9kaXY+PGRpdiBjbGFzcz0idGlsZSI+PGRpdiBjbGFzcz0ibGFiZWwiPlVtaWRhZGU8L2Rpdj48ZGl2IGNsYXNzPSJ2YWx
+        imageView.visibility = View.GONE
+        playerView.visibility = View.GONE
+        webView.visibility = View.GONE
+        status.visibility = View.GONE
+
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(32, 24, 32, 24)
+            setBackgroundColor(Color.rgb(16, 40, 70))
+        }
+        val city = TextView(this).apply {
+            text = "LAGOA GRANDE • PERNAMBUCO"
+            textSize = 25f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+        }
+        val temperature = TextView(this).apply {
+            text = "--°"
+            textSize = 76f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+        }
+        val description = TextView(this).apply {
+            text = "Carregando previsão do tempo..."
+            textSize = 23f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+        }
+        val details = TextView(this).apply {
+            text = "Sensação: --°     Umidade: --%     Vento: -- km/h"
+            textSize = 19f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 30, 0, 0)
+        }
+        panel.addView(city)
+        panel.addView(temperature)
+        panel.addView(description)
+        panel.addView(details)
+        root.addView(panel, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        weatherPanel = panel
+
+        executor.execute {
+            try {
+                val address = URL("https
