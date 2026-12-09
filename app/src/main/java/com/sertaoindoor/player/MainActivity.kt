@@ -1,4 +1,3 @@
-
 package com.sertaoindoor.player
 
 import android.app.Activity
@@ -70,6 +69,8 @@ class MainActivity : Activity() {
     private var lastRandomScheduleId = ""
     private var imageTimer: Runnable? = null
     private var lastPlaylistSignature = ""
+    @Volatile private var preloadedImageUrl: String? = null
+    @Volatile private var preloadedImageBitmap: android.graphics.Bitmap? = null
 
     private val pollInterval = 60_000L
 
@@ -406,6 +407,9 @@ class MainActivity : Activity() {
 
                     if (signature != lastPlaylistSignature) {
                         lastPlaylistSignature = signature
+                        preloadedImageBitmap?.recycle()
+                        preloadedImageBitmap = null
+                        preloadedImageUrl = null
                         playlist = JSONArray()
                         randomPlaylist = JSONArray()
                         for (i in 0 until newPlaylist.length()) {
@@ -565,7 +569,7 @@ class MainActivity : Activity() {
         val webUrl = item.optString("web_url", mediaUrl)
         val title = item.optString("title", "Anúncio")
         val duration = item.optInt("duration_seconds", 10).coerceAtLeast(1)
-        val needsUrl = mediaType !in listOf("weather", "clock") && !(mediaType == "web" && webUrl.isNotBlank())
+        val needsUrl = mediaType !in listOf("weather", "clock", "time") && !(mediaType == "web" && webUrl.isNotBlank())
         if (mediaUrl.isBlank() && needsUrl) {
             status.text = "Mídia sem endereço: $title"
             status.visibility = View.VISIBLE
@@ -584,8 +588,57 @@ class MainActivity : Activity() {
         }
     }
 
+    // Baixa antecipadamente a próxima imagem da sequência normal para que a
+    // troca de imagem para imagem aconteça sem esperar a rede no fim do anúncio.
+    private fun prefetchNextImage() {
+        if (playlist.length() == 0) return
+        val nextIndex = (currentIndex + 1) % playlist.length()
+        val nextItem = playlist.optJSONObject(nextIndex) ?: return
+        if (nextItem.optString("media_type", "").lowercase() != "image") return
+        val url = nextItem.optString("media_url", "")
+        if (url.isBlank() || url == preloadedImageUrl) return
+        val token = deviceToken ?: return
+
+        executor.execute {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = URL(url).openConnection() as HttpURLConnection
+                connection.requestMethod = "GET"
+                connection.connectTimeout = 15000
+                connection.readTimeout = 30000
+                connection.setRequestProperty("Authorization", "Bearer $token")
+                connection.setRequestProperty("apikey", supabaseAnonKey)
+                if (connection.responseCode !in 200..299) return@execute
+                val bitmap = connection.inputStream.use { BitmapFactory.decodeStream(it) }
+                if (bitmap != null) {
+                    preloadedImageBitmap?.recycle()
+                    preloadedImageBitmap = bitmap
+                    preloadedImageUrl = url
+                }
+            } catch (_: Exception) {
+                // Se o pré-carregamento falhar, playImage fará o download normal.
+            } finally {
+                connection?.disconnect()
+            }
+        }
+    }
+
     private fun playImage(mediaUrl: String, duration: Int) {
         val token = deviceToken ?: return
+
+        val cachedBitmap = if (preloadedImageUrl == mediaUrl) preloadedImageBitmap else null
+        if (cachedBitmap != null) {
+            preloadedImageBitmap = null
+            preloadedImageUrl = null
+            imageView.setImageBitmap(cachedBitmap)
+            displayOnly(imageView)
+            status.visibility = View.GONE
+            val cachedTimer = Runnable { nextMedia() }
+            imageTimer = cachedTimer
+            handler.postDelayed(cachedTimer, duration * 1000L)
+            prefetchNextImage()
+            return
+        }
 
         executor.execute {
             try {
@@ -635,6 +688,7 @@ class MainActivity : Activity() {
                     handler.postDelayed(
                         timer, duration * 1000L
                     )
+                    prefetchNextImage()
                 }
 
             } catch (e: Exception) {
@@ -883,6 +937,8 @@ class MainActivity : Activity() {
             player.setMediaItem(MediaItem.fromUri(mediaUrl))
             player.prepare()
             player.playWhenReady = true
+            // Enquanto o vídeo atual toca, deixa a próxima imagem pronta.
+            prefetchNextImage()
 
         } catch (e: Exception) {
             status.text = "Erro no vídeo: ${e.message}"
@@ -959,6 +1015,9 @@ class MainActivity : Activity() {
 
         exoPlayer?.release()
         exoPlayer = null
+        preloadedImageBitmap?.recycle()
+        preloadedImageBitmap = null
+        preloadedImageUrl = null
         webView.destroy()
 
         executor.shutdownNow()
