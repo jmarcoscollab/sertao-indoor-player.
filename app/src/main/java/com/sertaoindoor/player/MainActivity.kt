@@ -1,3 +1,4 @@
+
 package com.sertaoindoor.player
 
 import android.app.Activity
@@ -116,6 +117,13 @@ class MainActivity : Activity() {
                     val scheme = request?.url?.scheme?.lowercase()
                     return scheme != "http" && scheme != "https"
                 }
+
+                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                    if (view === webView) {
+                        displayOnly(webView)
+                    }
+                }
+
                 override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {
                     if (request?.isForMainFrame == true) {
                         status.text = "Erro ao abrir página: ${error?.description ?: "falha de conexão"}"
@@ -129,6 +137,7 @@ class MainActivity : Activity() {
         playerView = PlayerView(this).apply {
             visibility = View.GONE
             useController = false
+            setKeepContentOnPlayerReset(true)
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             setBackgroundColor(Color.BLACK)
         }
@@ -524,6 +533,32 @@ class MainActivity : Activity() {
         playItem(item)
     }
 
+    // Cancela apenas os temporizadores da mídia anterior. A imagem/vídeo atual
+    // continua visível enquanto o próximo anúncio é carregado.
+    private fun prepareNextMedia() {
+        imageTimer?.let { handler.removeCallbacks(it) }
+        imageTimer = null
+        clockUpdate?.let { handler.removeCallbacks(it) }
+        clockUpdate = null
+    }
+
+    // Só troca a tela depois que a próxima mídia estiver pronta para aparecer.
+    private fun displayOnly(target: View) {
+        weatherPanel?.let { if (it !== target) root.removeView(it) }
+        if (weatherPanel !== target) weatherPanel = null
+        clockPanel?.let { if (it !== target) root.removeView(it) }
+        if (clockPanel !== target) clockPanel = null
+        emptyPanel?.let { if (it !== target) root.removeView(it) }
+        if (emptyPanel !== target) emptyPanel = null
+
+        imageView.visibility = if (target === imageView) View.VISIBLE else View.GONE
+        playerView.visibility = if (target === playerView) View.VISIBLE else View.GONE
+        webView.visibility = if (target === webView) View.VISIBLE else View.GONE
+        target.visibility = View.VISIBLE
+        target.bringToFront()
+        status.bringToFront()
+    }
+
     private fun playItem(item: JSONObject) {
         val mediaUrl = item.optString("media_url", "")
         val mediaType = item.optString("media_type", "").lowercase()
@@ -538,7 +573,7 @@ class MainActivity : Activity() {
             return
         }
         status.visibility = View.GONE
-        stopCurrentMedia()
+        prepareNextMedia()
         when (mediaType) {
             "image" -> playImage(mediaUrl, duration)
             "video" -> playVideo(mediaUrl)
@@ -589,7 +624,7 @@ class MainActivity : Activity() {
 
                 runOnUiThread {
                     imageView.setImageBitmap(bitmap)
-                    imageView.visibility = View.VISIBLE
+                    displayOnly(imageView)
                     status.visibility = View.GONE
 
                     val timer = Runnable {
@@ -618,7 +653,9 @@ class MainActivity : Activity() {
     private fun playWeb(pageUrl: String, duration: Int) {
         val parsed = try { java.net.URL(pageUrl) } catch (_: Exception) { null }
         if (parsed == null || (parsed.protocol != "http" && parsed.protocol != "https")) { status.text="Endereço de site inválido.";status.visibility=View.VISIBLE;handler.postDelayed({nextMedia()},2000);return }
-        imageView.visibility=View.GONE;playerView.visibility=View.GONE;webView.visibility=View.VISIBLE;status.visibility=View.GONE
+        status.visibility = View.GONE
+        // Mantém o anúncio anterior na tela até o site começar a ser exibido.
+        webView.visibility = View.GONE
         webView.loadUrl(pageUrl)
         val timer=Runnable{nextMedia()};imageTimer=timer;handler.postDelayed(timer,duration*1000L)
     }
@@ -670,6 +707,7 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
         weatherPanel = panel
+        displayOnly(panel)
 
         executor.execute {
             try {
@@ -753,6 +791,7 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
         clockPanel = panel
+        displayOnly(panel)
         val timeFormat = SimpleDateFormat("HH:mm:ss", Locale("pt", "BR")).apply {
             timeZone = TimeZone.getTimeZone("America/Sao_Paulo")
         }
@@ -778,8 +817,10 @@ class MainActivity : Activity() {
         val token = deviceToken ?: return
 
         try {
-            imageView.visibility = View.GONE
+            // O PlayerView mantém o último frame entre vídeos; se a mídia atual
+            // for uma imagem/site, ela permanece na frente até o primeiro frame novo.
             playerView.visibility = View.VISIBLE
+            if (imageView.visibility == View.VISIBLE) imageView.bringToFront()
             status.visibility = View.GONE
 
             val player = exoPlayer ?: run {
@@ -806,6 +847,11 @@ class MainActivity : Activity() {
 
                         newPlayer.addListener(object : Player.Listener {
 
+                            override fun onRenderedFirstFrame() {
+                                displayOnly(playerView)
+                                status.visibility = View.GONE
+                            }
+
                             override fun onPlaybackStateChanged(
                                 playbackState: Int
                             ) {
@@ -830,6 +876,10 @@ class MainActivity : Activity() {
                     }
             }
 
+            if (imageView.visibility != View.VISIBLE && webView.visibility != View.VISIBLE &&
+                weatherPanel == null && clockPanel == null) {
+                playerView.bringToFront()
+            }
             player.setMediaItem(MediaItem.fromUri(mediaUrl))
             player.prepare()
             player.playWhenReady = true
