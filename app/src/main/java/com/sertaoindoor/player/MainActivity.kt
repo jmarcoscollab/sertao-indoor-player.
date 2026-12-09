@@ -20,6 +20,10 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -46,6 +50,9 @@ class MainActivity : Activity() {
     private lateinit var imageView: ImageView
     private lateinit var webView: WebView
     private var weatherPanel: LinearLayout? = null
+    private var clockPanel: LinearLayout? = null
+    private var emptyPanel: LinearLayout? = null
+    private var clockUpdate: Runnable? = null
     private lateinit var status: TextView
     private lateinit var activationPanel: LinearLayout
     private lateinit var codeInput: EditText
@@ -54,7 +61,12 @@ class MainActivity : Activity() {
     private var exoPlayer: ExoPlayer? = null
     private var deviceToken: String? = null
     private var playlist = JSONArray()
+    private var randomPlaylist = JSONArray()
     private var currentIndex = 0
+    private var playingRandom = false
+    private var adsSinceRandom = 0
+    private var lastRandomAt = 0L
+    private var lastRandomScheduleId = ""
     private var imageTimer: Runnable? = null
     private var lastPlaylistSignature = ""
 
@@ -385,15 +397,25 @@ class MainActivity : Activity() {
 
                     if (signature != lastPlaylistSignature) {
                         lastPlaylistSignature = signature
-                        playlist = newPlaylist
+                        playlist = JSONArray()
+                        randomPlaylist = JSONArray()
+                        for (i in 0 until newPlaylist.length()) {
+                            val entry = newPlaylist.optJSONObject(i) ?: continue
+                            if (entry.optString("random_mode", "none") != "none") randomPlaylist.put(entry)
+                            else playlist.put(entry)
+                        }
                         currentIndex = 0
+                        playingRandom = false
+                        adsSinceRandom = 0
+                        lastRandomAt = System.currentTimeMillis()
+                        lastRandomScheduleId = ""
 
-                        if (playlist.length() > 0) {
+                        if (playlist.length() > 0 || randomPlaylist.length() > 0) {
                             playCurrent()
                         } else {
                             showEmptyPlaylist()
                         }
-                    } else if (playlist.length() == 0) {
+                    } else if (playlist.length() == 0 && randomPlaylist.length() == 0) {
                         showEmptyPlaylist()
                     }
                 }
@@ -419,8 +441,40 @@ class MainActivity : Activity() {
 
     private fun showEmptyPlaylist() {
         stopCurrentMedia()
-        status.text = "Nenhum anúncio na programação."
-        status.visibility = View.VISIBLE
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.rgb(12, 22, 35))
+            setPadding(24, 24, 24, 24)
+        }
+        val mark = TextView(this).apply {
+            text = "✦"
+            textSize = 76f
+            setTextColor(Color.rgb(242, 145, 48))
+            gravity = Gravity.CENTER
+        }
+        val brand = TextView(this).apply {
+            text = "SERTÃO INDOOR"
+            textSize = 42f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+        }
+        val subtitle = TextView(this).apply {
+            text = "SINALIZAÇÃO DIGITAL"
+            textSize = 17f
+            letterSpacing = 0.22f
+            setTextColor(Color.rgb(220, 225, 232))
+            gravity = Gravity.CENTER
+        }
+        panel.addView(mark)
+        panel.addView(brand)
+        panel.addView(subtitle)
+        root.addView(panel, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        emptyPanel = panel
     }
 
     private fun stopCurrentMedia() {
@@ -440,6 +494,12 @@ class MainActivity : Activity() {
         webView.visibility = View.GONE
         weatherPanel?.let { root.removeView(it) }
         weatherPanel = null
+        clockUpdate?.let { handler.removeCallbacks(it) }
+        clockUpdate = null
+        clockPanel?.let { root.removeView(it) }
+        clockPanel = null
+        emptyPanel?.let { root.removeView(it) }
+        emptyPanel = null
 
         imageView.setImageDrawable(null)
         imageView.visibility = View.GONE
@@ -447,7 +507,11 @@ class MainActivity : Activity() {
 
     private fun playCurrent() {
         if (playlist.length() == 0) {
-            showEmptyPlaylist()
+            if (randomPlaylist.length() > 0) {
+                playRandomOnly()
+            } else {
+                showEmptyPlaylist()
+            }
             return
         }
 
@@ -456,35 +520,31 @@ class MainActivity : Activity() {
         }
 
         val item = playlist.optJSONObject(currentIndex)
+        if (item == null) { nextMedia(); return }
+        playItem(item)
+    }
 
-        if (item == null) {
-            nextMedia()
-            return
-        }
-
+    private fun playItem(item: JSONObject) {
         val mediaUrl = item.optString("media_url", "")
-        val mediaType = item.optString("media_type", "")
+        val mediaType = item.optString("media_type", "").lowercase()
+        val webUrl = item.optString("web_url", mediaUrl)
         val title = item.optString("title", "Anúncio")
-        val duration = item.optInt("duration_seconds", 10)
-            .coerceAtLeast(1)
-
-        if (mediaUrl.isEmpty() && mediaType.lowercase() != "weather") {
+        val duration = item.optInt("duration_seconds", 10).coerceAtLeast(1)
+        val needsUrl = mediaType !in listOf("weather", "clock") && !(mediaType == "web" && webUrl.isNotBlank())
+        if (mediaUrl.isBlank() && needsUrl) {
             status.text = "Mídia sem endereço: $title"
             status.visibility = View.VISIBLE
-            nextMedia()
+            handler.postDelayed({ nextMedia() }, 1500)
             return
         }
-
-        // Esconde o nome e a barra inferior durante os anúncios.
         status.visibility = View.GONE
-
         stopCurrentMedia()
-
-        when (mediaType.lowercase()) {
+        when (mediaType) {
             "image" -> playImage(mediaUrl, duration)
             "video" -> playVideo(mediaUrl)
-            "web" -> playWeb(item.optString("web_url", mediaUrl), duration)
+            "web" -> playWeb(webUrl, duration)
             "weather" -> playWeather(duration)
+            "clock", "time" -> playClock(duration)
             else -> nextMedia()
         }
     }
@@ -541,7 +601,7 @@ class MainActivity : Activity() {
                         timer, duration * 1000L
                     )
                 }
-
+w
             } catch (e: Exception) {
                 runOnUiThread {
                     status.text = "Erro na imagem: ${e.message}"
@@ -655,6 +715,65 @@ class MainActivity : Activity() {
         handler.postDelayed(timer, duration * 1000L)
     }
 
+    private fun playClock(duration: Int) {
+        imageView.visibility = View.GONE
+        playerView.visibility = View.GONE
+        webView.visibility = View.GONE
+        status.visibility = View.GONE
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(28, 24, 28, 24)
+            setBackgroundColor(Color.rgb(12, 22, 35))
+        }
+        val label = TextView(this).apply {
+            text = "HORÁRIO DE BRASÍLIA"
+            textSize = 22f
+            letterSpacing = 0.18f
+            setTextColor(Color.rgb(242, 145, 48))
+            gravity = Gravity.CENTER
+        }
+        val time = TextView(this).apply {
+            text = "--:--:--"
+            textSize = 92f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+        }
+        val date = TextView(this).apply {
+            textSize = 28f
+            setTextColor(Color.rgb(225, 230, 238))
+            gravity = Gravity.CENTER
+        }
+        panel.addView(label)
+        panel.addView(time)
+        panel.addView(date)
+        root.addView(panel, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        clockPanel = panel
+        val timeFormat = SimpleDateFormat("HH:mm:ss", Locale("pt", "BR")).apply {
+            timeZone = TimeZone.getTimeZone("America/Sao_Paulo")
+        }
+        val dateFormat = SimpleDateFormat("EEEE, dd 'de' MMMM 'de' yyyy", Locale("pt", "BR")).apply {
+            timeZone = TimeZone.getTimeZone("America/Sao_Paulo")
+        }
+        val updater = object : Runnable {
+            override fun run() {
+                val now = Date()
+                time.text = timeFormat.format(now)
+                date.text = dateFormat.format(now).replaceFirstChar { it.uppercase(Locale("pt", "BR")) }
+                handler.postDelayed(this, 1000L)
+            }
+        }
+        clockUpdate = updater
+        updater.run()
+        val timer = Runnable { nextMedia() }
+        imageTimer = timer
+        handler.postDelayed(timer, duration * 1000L)
+    }
+
     private fun playVideo(mediaUrl: String) {
         val token = deviceToken ?: return
 
@@ -726,18 +845,63 @@ class MainActivity : Activity() {
     }
 
     private fun nextMedia() {
-        imageTimer?.let {
-            handler.removeCallbacks(it)
-        }
+        imageTimer?.let { handler.removeCallbacks(it) }
         imageTimer = null
-
-        currentIndex++
-
-        if (currentIndex >= playlist.length()) {
-            currentIndex = 0
+        if (playingRandom) {
+            playingRandom = false
+            playCurrent()
+            return
         }
-
+        if (playlist.length() == 0) {
+            showEmptyPlaylist()
+            return
+        }
+        adsSinceRandom++
+        currentIndex++
+        if (currentIndex >= playlist.length()) currentIndex = 0
+        if (tryPlayRandom()) return
         playCurrent()
+    }
+
+    private fun playRandomOnly() {
+        val candidates = (0 until randomPlaylist.length()).mapNotNull { randomPlaylist.optJSONObject(it) }
+        if (candidates.isEmpty()) { showEmptyPlaylist(); return }
+        var choices = candidates.filter { it.optString("schedule_id") != lastRandomScheduleId }
+        if (choices.isEmpty()) choices = candidates
+        val chosen = choices.random()
+        playingRandom = true
+        lastRandomScheduleId = chosen.optString("schedule_id")
+        lastRandomAt = System.currentTimeMillis()
+        playItem(chosen)
+    }
+
+    private fun tryPlayRandom(): Boolean {
+        if (randomPlaylist.length() == 0) return false
+        val now = System.currentTimeMillis()
+        val eligible = mutableListOf<JSONObject>()
+        for (i in 0 until randomPlaylist.length()) {
+            val item = randomPlaylist.optJSONObject(i) ?: continue
+            val mode = item.optString("random_mode", "none")
+            val due = when (mode) {
+                "interval" -> {
+                    val minutes = item.optInt("random_interval_minutes", 10).coerceAtLeast(1)
+                    now - lastRandomAt >= minutes * 60_000L
+                }
+                "count" -> adsSinceRandom >= item.optInt("random_after_items", 5).coerceAtLeast(1)
+                else -> false
+            }
+            if (due) eligible.add(item)
+        }
+        if (eligible.isEmpty()) return false
+        var choices = eligible.filter { it.optString("schedule_id") != lastRandomScheduleId }
+        if (choices.isEmpty()) choices = eligible
+        val chosen = choices.random()
+        playingRandom = true
+        lastRandomScheduleId = chosen.optString("schedule_id")
+        lastRandomAt = now
+        adsSinceRandom = 0
+        playItem(chosen)
+        return true
     }
 
     override fun onDestroy() {
