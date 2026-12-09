@@ -613,4 +613,141 @@ class MainActivity : Activity() {
 
         executor.execute {
             try {
-                val address = URL("https
+                val address = URL("https://api.open-meteo.com/v1/forecast?latitude=-8.99&longitude=-40.27&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&timezone=America%2FRecife")
+                val connection = address.openConnection() as HttpURLConnection
+                connection.connectTimeout = 15000
+                connection.readTimeout = 15000
+                val response = connection.inputStream.bufferedReader().use { it.readText() }
+                connection.disconnect()
+                val current = JSONObject(response).getJSONObject("current")
+                val temp = current.optDouble("temperature_2m", 0.0).toInt()
+                val feels = current.optDouble("apparent_temperature", 0.0).toInt()
+                val humidity = current.optInt("relative_humidity_2m", 0)
+                val wind = current.optDouble("wind_speed_10m", 0.0).toInt()
+                val code = current.optInt("weather_code", 0)
+                val condition = when (code) {
+                    0 -> "Céu limpo"
+                    1 -> "Predominantemente limpo"
+                    2 -> "Parcialmente nublado"
+                    3 -> "Nublado"
+                    45, 48 -> "Neblina"
+                    51, 53, 55 -> "Garoa"
+                    61, 63, 65 -> "Chuva"
+                    80, 81, 82 -> "Pancadas de chuva"
+                    95, 96, 99 -> "Trovoadas"
+                    else -> "Condição do tempo"
+                }
+                runOnUiThread {
+                    temperature.text = "$temp°"
+                    description.text = condition
+                    details.text = "Sensação: $feels°     Umidade: $humidity%     Vento: $wind km/h"
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    description.text = "Não foi possível atualizar o clima"
+                    details.text = "Verifique a conexão da TV"
+                }
+            }
+        }
+
+        val timer = Runnable { nextMedia() }
+        imageTimer = timer
+        handler.postDelayed(timer, duration * 1000L)
+    }
+
+    private fun playVideo(mediaUrl: String) {
+        val token = deviceToken ?: return
+
+        try {
+            imageView.visibility = View.GONE
+            playerView.visibility = View.VISIBLE
+            status.visibility = View.GONE
+
+            val player = exoPlayer ?: run {
+                val headers = mapOf(
+                    "Authorization" to "Bearer $token",
+                    "apikey" to supabaseAnonKey
+                )
+
+                val httpFactory = DefaultHttpDataSource.Factory()
+                    .setDefaultRequestProperties(headers)
+                    .setConnectTimeoutMs(20000)
+                    .setReadTimeoutMs(60000)
+
+                val mediaSourceFactory =
+                    DefaultMediaSourceFactory(httpFactory)
+
+                ExoPlayer.Builder(this)
+                    .setMediaSourceFactory(mediaSourceFactory)
+                    .build()
+                    .also { newPlayer ->
+
+                        exoPlayer = newPlayer
+                        playerView.player = newPlayer
+
+                        newPlayer.addListener(object : Player.Listener {
+
+                            override fun onPlaybackStateChanged(
+                                playbackState: Int
+                            ) {
+                                if (playbackState == Player.STATE_ENDED) {
+                                    nextMedia()
+                                }
+                            }
+
+                            override fun onPlayerError(
+                                error: PlaybackException
+                            ) {
+                                status.text =
+                                    "Erro no vídeo: ${error.message ?: "falha de reprodução"}"
+
+                                status.visibility = View.VISIBLE
+
+                                handler.postDelayed({
+                                    nextMedia()
+                                }, 3000)
+                            }
+                        })
+                    }
+            }
+
+            player.setMediaItem(MediaItem.fromUri(mediaUrl))
+            player.prepare()
+            player.playWhenReady = true
+
+        } catch (e: Exception) {
+            status.text = "Erro no vídeo: ${e.message}"
+            status.visibility = View.VISIBLE
+
+            handler.postDelayed({
+                nextMedia()
+            }, 3000)
+        }
+    }
+
+    private fun nextMedia() {
+        imageTimer?.let {
+            handler.removeCallbacks(it)
+        }
+        imageTimer = null
+
+        currentIndex++
+
+        if (currentIndex >= playlist.length()) {
+            currentIndex = 0
+        }
+
+        playCurrent()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+
+        exoPlayer?.release()
+        exoPlayer = null
+        webView.destroy()
+
+        executor.shutdownNow()
+        super.onDestroy()
+    }
+}
