@@ -16,6 +16,7 @@ import android.webkit.WebResourceRequest
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -60,6 +61,10 @@ class MainActivity : Activity() {
     private lateinit var activateButton: Button
 
     private var exoPlayer: ExoPlayer? = null
+    private var preloadedVideoPlayer: ExoPlayer? = null
+    @Volatile private var preloadedVideoUrl: String? = null
+    private var pendingVideoUrl: String? = null
+    private var deviceOrientation: String = "landscape"
     private var deviceToken: String? = null
     private var playlist = JSONArray()
     private var randomPlaylist = JSONArray()
@@ -404,6 +409,7 @@ class MainActivity : Activity() {
                 val signature = newPlaylist.toString()
 
                 runOnUiThread {
+                    deviceOrientation = orientation
                     applyOrientation(orientation)
 
                     if (signature != lastPlaylistSignature) {
@@ -455,6 +461,9 @@ class MainActivity : Activity() {
 
     private fun showEmptyPlaylist() {
         stopCurrentMedia()
+        preloadedVideoPlayer?.release()
+        preloadedVideoPlayer = null
+        preloadedVideoUrl = null
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -579,6 +588,17 @@ class MainActivity : Activity() {
         }
         status.visibility = View.GONE
         prepareNextMedia()
+        if (mediaType != "video") {
+            // Pausa o vídeo anterior sem limpar seu último quadro da tela.
+            exoPlayer?.pause()
+        }
+        if (mediaType in listOf("image", "video")) {
+            // Imagens e vídeos do Drive seguem a orientação definida para a TV.
+            applyOrientation(deviceOrientation)
+        } else {
+            val itemOrientation = item.optString("orientation", "landscape")
+            applyOrientation(itemOrientation)
+        }
         when (mediaType) {
             "image" -> playImage(mediaUrl, duration)
             "video" -> playVideo(mediaUrl)
@@ -721,42 +741,122 @@ class MainActivity : Activity() {
         webView.visibility = View.GONE
         status.visibility = View.GONE
 
+        val isLandscape = resources.configuration.orientation ==
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+
+        fun gradient(start: Int, end: Int, radius: Float = 28f): GradientDrawable =
+            GradientDrawable(
+                if (isLandscape) GradientDrawable.Orientation.TL_BR
+                else GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(start, end)
+            ).apply { cornerRadius = radius }
+
+        fun label(value: String, size: Float, color: Int, bold: Boolean = false): TextView =
+            TextView(this).apply {
+                text = value
+                textSize = size
+                setTextColor(color)
+                gravity = Gravity.CENTER
+                if (bold) setTypeface(null, Typeface.BOLD)
+            }
+
+        val white = Color.WHITE
+        val muted = Color.rgb(205, 221, 240)
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(32, 24, 32, 24)
-            setBackgroundColor(Color.rgb(16, 40, 70))
+            setPadding( if (isLandscape) 54 else 28, if (isLandscape) 30 else 24,
+                if (isLandscape) 54 else 28, if (isLandscape) 30 else 24 )
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(8, 24, 48), Color.rgb(17, 65, 105), Color.rgb(23, 111, 145))
+            )
         }
-        val city = TextView(this).apply {
-            text = "LAGOA GRANDE • PERNAMBUCO"
-            textSize = 25f
-            setTextColor(Color.WHITE)
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
         }
-        val temperature = TextView(this).apply {
-            text = "--°"
-            textSize = 76f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
+        val eyebrow = label("SERTÃO INDOOR  •  CLIMA AO VIVO", 15f, Color.rgb(130, 211, 244), true)
+        val city = label("LAGOA GRANDE  |  PERNAMBUCO", if (isLandscape) 23f else 19f, white, true)
+        header.addView(eyebrow)
+        header.addView(city)
+
+        val content = LinearLayout(this).apply {
+            orientation = if (isLandscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            setPadding(0, if (isLandscape) 20 else 14, 0, 0)
         }
-        val description = TextView(this).apply {
-            text = "Carregando previsão do tempo..."
-            textSize = 23f
-            setTextColor(Color.WHITE)
+
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            background = gradient(Color.rgb(31, 91, 139), Color.rgb(22, 67, 112), 32f)
+            setPadding(24, 22, 24, 22)
         }
-        val details = TextView(this).apply {
-            text = "Sensação: --°     Umidade: --%     Vento: -- km/h"
-            textSize = 19f
-            setTextColor(Color.WHITE)
+        val weatherIcon = label("☀️", if (isLandscape) 68f else 58f, white)
+        val temperature = label("--°", if (isLandscape) 104f else 88f, white, true)
+        val description = label("Carregando previsão...", if (isLandscape) 25f else 21f, white, true)
+        val feels = label("Sensação térmica: --°", 17f, muted)
+        hero.addView(weatherIcon)
+        hero.addView(temperature)
+        hero.addView(description)
+        hero.addView(feels)
+
+        val stats = LinearLayout(this).apply {
+            orientation = if (isLandscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, 30, 0, 0)
+            setPadding(if (isLandscape) 18 else 0, if (isLandscape) 0 else 16, 0, 0)
         }
-        panel.addView(city)
-        panel.addView(temperature)
-        panel.addView(description)
-        panel.addView(details)
+
+        fun statCard(icon: String, title: String, initial: String): Pair<LinearLayout, TextView> {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = gradient(Color.rgb(34, 79, 119), Color.rgb(22, 57, 93), 24f)
+                setPadding(18, 18, 18, 18)
+            }
+            card.addView(label(icon, 30f, white))
+            card.addView(label(title.uppercase(Locale("pt", "BR")), 13f, muted, true))
+            val value = label(initial, 27f, white, true)
+            card.addView(value)
+            return Pair(card, value)
+        }
+
+        val humidityCard = statCard("💧", "Umidade", "--%")
+        val windCard = statCard("💨", "Vento", "-- km/h")
+        if (isLandscape) {
+            stats.addView(humidityCard.first, LinearLayout.LayoutParams(0, 0, 1f).apply {
+                width = LinearLayout.LayoutParams.MATCH_PARENT
+                height = 0
+                weight = 1f
+                bottomMargin = 14
+            })
+            stats.addView(windCard.first, LinearLayout.LayoutParams(0, 0, 1f).apply {
+                width = LinearLayout.LayoutParams.MATCH_PARENT
+                height = 0
+                weight = 1f
+            })
+            content.addView(hero, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.45f))
+            content.addView(stats, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.8f))
+        } else {
+            stats.addView(humidityCard.first, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = 8
+            })
+            stats.addView(windCard.first, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = 8
+            })
+            content.addView(hero, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+            content.addView(stats, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+
+        val updated = label("Atualizando informações meteorológicas...", 13f, muted)
+        updated.setPadding(0, 16, 0, 0)
+        panel.addView(header)
+        panel.addView(content, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+        panel.addView(updated)
         root.addView(panel, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
@@ -768,37 +868,41 @@ class MainActivity : Activity() {
             try {
                 val address = URL("https://api.open-meteo.com/v1/forecast?latitude=-8.99&longitude=-40.27&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&timezone=America%2FRecife")
                 val connection = address.openConnection() as HttpURLConnection
-                connection.connectTimeout = 15000
-                connection.readTimeout = 15000
+                connection.connectTimeout = 12000
+                connection.readTimeout = 12000
                 val response = connection.inputStream.bufferedReader().use { it.readText() }
                 connection.disconnect()
                 val current = JSONObject(response).getJSONObject("current")
                 val temp = current.optDouble("temperature_2m", 0.0).toInt()
-                val feels = current.optDouble("apparent_temperature", 0.0).toInt()
+                val feelsLike = current.optDouble("apparent_temperature", 0.0).toInt()
                 val humidity = current.optInt("relative_humidity_2m", 0)
                 val wind = current.optDouble("wind_speed_10m", 0.0).toInt()
                 val code = current.optInt("weather_code", 0)
-                val condition = when (code) {
-                    0 -> "Céu limpo"
-                    1 -> "Predominantemente limpo"
-                    2 -> "Parcialmente nublado"
-                    3 -> "Nublado"
-                    45, 48 -> "Neblina"
-                    51, 53, 55 -> "Garoa"
-                    61, 63, 65 -> "Chuva"
-                    80, 81, 82 -> "Pancadas de chuva"
-                    95, 96, 99 -> "Trovoadas"
-                    else -> "Condição do tempo"
+                val (condition, icon) = when (code) {
+                    0 -> "Céu limpo" to "☀️"
+                    1 -> "Predominantemente limpo" to "🌤️"
+                    2 -> "Parcialmente nublado" to "⛅"
+                    3 -> "Nublado" to "☁️"
+                    45, 48 -> "Neblina" to "🌫️"
+                    51, 53, 55 -> "Garoa" to "🌦️"
+                    61, 63, 65 -> "Chuva" to "🌧️"
+                    80, 81, 82 -> "Pancadas de chuva" to "🌧️"
+                    95, 96, 99 -> "Trovoadas" to "⛈️"
+                    else -> "Condição do tempo" to "🌤️"
                 }
                 runOnUiThread {
                     temperature.text = "$temp°"
+                    weatherIcon.text = icon
                     description.text = condition
-                    details.text = "Sensação: $feels°     Umidade: $humidity%     Vento: $wind km/h"
+                    feels.text = "Sensação térmica: $feelsLike°"
+                    humidityCard.second.text = "$humidity%"
+                    windCard.second.text = "$wind km/h"
+                    updated.text = "DADOS ATUALIZADOS  •  ${SimpleDateFormat("HH:mm", Locale("pt", "BR")).format(Date())}"
                 }
             } catch (_: Exception) {
                 runOnUiThread {
-                    description.text = "Não foi possível atualizar o clima"
-                    details.text = "Verifique a conexão da TV"
+                    description.text = "Previsão indisponível"
+                    updated.text = "Confira a conexão com a internet"
                 }
             }
         }
@@ -868,86 +972,117 @@ class MainActivity : Activity() {
         handler.postDelayed(timer, duration * 1000L)
     }
 
-    private fun playVideo(mediaUrl: String) {
-        val token = deviceToken ?: return
+    private fun createVideoPlayer(): ExoPlayer {
+        val token = deviceToken ?: throw IllegalStateException("TV sem token")
+        val headers = mapOf(
+            "Authorization" to "Bearer $token",
+            "apikey" to supabaseAnonKey
+        )
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setDefaultRequestProperties(headers)
+            .setConnectTimeoutMs(20000)
+            .setReadTimeoutMs(60000)
+        val player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .build()
+        player.addListener(object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                if (player === exoPlayer) {
+                    displayOnly(playerView)
+                    status.visibility = View.GONE
+                }
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && player === exoPlayer) {
+                    nextMedia()
+                }
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                if (player === exoPlayer) {
+                    status.text = "Erro no vídeo: ${error.message ?: "falha de reprodução"}"
+                    status.visibility = View.VISIBLE
+                    handler.postDelayed({ nextMedia() }, 1500)
+                } else if (player === preloadedVideoPlayer) {
+                    preloadedVideoPlayer?.release()
+                    preloadedVideoPlayer = null
+                    preloadedVideoUrl = null
+                }
+            }
+        })
+        return player
+    }
 
+    // Prepara o próximo vídeo em um segundo ExoPlayer enquanto o atual ainda toca.
+    // Assim a conexão e o buffer inicial são feitos antes da troca de anúncio.
+    private fun preloadNextVideo() {
+        if (playingRandom || playlist.length() < 2) return
+        val nextIndex = (currentIndex + 1) % playlist.length()
+        val next = playlist.optJSONObject(nextIndex) ?: return
+        if (next.optString("media_type", "").lowercase() != "video") return
+        val url = next.optString("media_url", "")
+        if (url.isBlank() || url == preloadedVideoUrl) return
         try {
-            // O PlayerView mantém o último frame entre vídeos; se a mídia atual
-            // for uma imagem/site, ela permanece na frente até o primeiro frame novo.
-            playerView.visibility = View.VISIBLE
-            if (imageView.visibility == View.VISIBLE) imageView.bringToFront()
+            preloadedVideoPlayer?.release()
+            preloadedVideoPlayer = createVideoPlayer().also { p ->
+                preloadedVideoUrl = url
+                p.setMediaItem(MediaItem.fromUri(url))
+                p.prepare()
+                p.playWhenReady = false
+            }
+        } catch (_: Exception) {
+            preloadedVideoPlayer?.release()
+            preloadedVideoPlayer = null
+            preloadedVideoUrl = null
+        }
+    }
+
+    private fun switchToPreloadedVideo(url: String, next: ExoPlayer) {
+        if (preloadedVideoPlayer !== next || preloadedVideoUrl != url) return
+        val old = exoPlayer
+        exoPlayer = next
+        preloadedVideoPlayer = null
+        preloadedVideoUrl = null
+        pendingVideoUrl = null
+        playerView.player = next
+        next.playWhenReady = true
+        old?.release()
+    }
+
+    private fun playVideo(mediaUrl: String) {
+        try {
             status.visibility = View.GONE
-
-            val player = exoPlayer ?: run {
-                val headers = mapOf(
-                    "Authorization" to "Bearer $token",
-                    "apikey" to supabaseAnonKey
-                )
-
-                val httpFactory = DefaultHttpDataSource.Factory()
-                    .setDefaultRequestProperties(headers)
-                    .setConnectTimeoutMs(20000)
-                    .setReadTimeoutMs(60000)
-
-                val mediaSourceFactory =
-                    DefaultMediaSourceFactory(httpFactory)
-
-                ExoPlayer.Builder(this)
-                    .setMediaSourceFactory(mediaSourceFactory)
-                    .build()
-                    .also { newPlayer ->
-
-                        exoPlayer = newPlayer
-                        playerView.player = newPlayer
-
-                        newPlayer.addListener(object : Player.Listener {
-
-                            override fun onRenderedFirstFrame() {
-                                displayOnly(playerView)
-                                status.visibility = View.GONE
+            val readyNext = if (preloadedVideoUrl == mediaUrl) preloadedVideoPlayer else null
+            if (readyNext != null) {
+                if (readyNext.playbackState == Player.STATE_READY) {
+                    switchToPreloadedVideo(mediaUrl, readyNext)
+                } else {
+                    // Mantém o último quadro do vídeo anterior até o próximo estar pronto.
+                    pendingVideoUrl = mediaUrl
+                    readyNext.addListener(object : Player.Listener {
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            if (playbackState == Player.STATE_READY && pendingVideoUrl == mediaUrl) {
+                                switchToPreloadedVideo(mediaUrl, readyNext)
                             }
-
-                            override fun onPlaybackStateChanged(
-                                playbackState: Int
-                            ) {
-                                if (playbackState == Player.STATE_ENDED) {
-                                    nextMedia()
-                                }
-                            }
-
-                            override fun onPlayerError(
-                                error: PlaybackException
-                            ) {
-                                status.text =
-                                    "Erro no vídeo: ${error.message ?: "falha de reprodução"}"
-
-                                status.visibility = View.VISIBLE
-
-                                handler.postDelayed({
-                                    nextMedia()
-                                }, 3000)
-                            }
-                        })
-                    }
+                        }
+                    })
+                }
+            } else {
+                preloadedVideoPlayer?.release()
+                preloadedVideoPlayer = null
+                preloadedVideoUrl = null
+                pendingVideoUrl = null
+                val player = exoPlayer ?: createVideoPlayer().also { exoPlayer = it; playerView.player = it }
+                playerView.player = player
+                player.setMediaItem(MediaItem.fromUri(mediaUrl))
+                player.prepare()
+                player.playWhenReady = true
             }
-
-            if (imageView.visibility != View.VISIBLE && webView.visibility != View.VISIBLE &&
-                weatherPanel == null && clockPanel == null) {
-                playerView.bringToFront()
-            }
-            player.setMediaItem(MediaItem.fromUri(mediaUrl))
-            player.prepare()
-            player.playWhenReady = true
-            // Enquanto o vídeo atual toca, deixa a próxima imagem pronta.
+            preloadNextVideo()
             prefetchNextImage()
-
         } catch (e: Exception) {
             status.text = "Erro no vídeo: ${e.message}"
             status.visibility = View.VISIBLE
-
-            handler.postDelayed({
-                nextMedia()
-            }, 3000)
+            handler.postDelayed({ nextMedia() }, 1500)
         }
     }
 
@@ -1019,6 +1154,10 @@ class MainActivity : Activity() {
         preloadedImageBitmap?.recycle()
         preloadedImageBitmap = null
         preloadedImageUrl = null
+        preloadedVideoPlayer?.release()
+        preloadedVideoPlayer = null
+        preloadedVideoUrl = null
+        pendingVideoUrl = null
         webView.destroy()
 
         executor.shutdownNow()
