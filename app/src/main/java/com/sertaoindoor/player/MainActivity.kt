@@ -601,7 +601,7 @@ class MainActivity : Activity() {
                         timer, duration * 1000L
                     )
                 }
-w
+
             } catch (e: Exception) {
                 runOnUiThread {
                     status.text = "Erro na imagem: ${e.message}"
