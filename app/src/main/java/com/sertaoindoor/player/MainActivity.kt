@@ -1,4 +1,3 @@
-
 package com.sertaoindoor.player
 
 import android.app.Activity
@@ -133,7 +132,7 @@ class MainActivity : Activity() {
 
                 override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {
                     if (request?.isForMainFrame == true) {
-                        status.text = "Erro ao abrir página: ${error?.description ?: "falha de conexão"}"
+                        status.text = "Erro ao abrir p谩gina: ${error?.description ?: "falha de conex茫o"}"
                         status.visibility = View.VISIBLE
                         handler.postDelayed({ nextMedia() }, 3000)
                     }
@@ -168,7 +167,7 @@ class MainActivity : Activity() {
         )
 
         status = TextView(this).apply {
-            text = "Aguardando ativação"
+            text = "Aguardando ativa莽茫o"
             textSize = 15f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
@@ -192,7 +191,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "SERTÃO INDOOR"
+            text = "SERT脙O INDOOR"
             textSize = 30f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
@@ -200,14 +199,14 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "Player de anúncios"
+            text = "Player de an煤ncios"
             textSize = 17f
             setTextColor(0xFFFFC107.toInt())
             gravity = Gravity.CENTER
         }
 
         codeInput = EditText(this).apply {
-            hint = "Digite o código de ativação"
+            hint = "Digite o c贸digo de ativa莽茫o"
             textSize = 20f
             gravity = Gravity.CENTER
             setSingleLine(true)
@@ -242,7 +241,7 @@ class MainActivity : Activity() {
         val code = codeInput.text.toString().trim()
 
         if (code.isEmpty()) {
-            status.text = "Digite o código de ativação."
+            status.text = "Digite o c贸digo de ativa莽茫o."
             return
         }
 
@@ -291,7 +290,7 @@ class MainActivity : Activity() {
                     throw Exception(
                         JSONObject(response).optString(
                             "error",
-                            "Código inválido ou erro no servidor."
+                            "C贸digo inv谩lido ou erro no servidor."
                         )
                     )
                 }
@@ -301,7 +300,7 @@ class MainActivity : Activity() {
 
                 if (token.isEmpty()) {
                     throw Exception(
-                        "O servidor não retornou o token da TV."
+                        "O servidor n茫o retornou o token da TV."
                     )
                 }
 
@@ -318,7 +317,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     deviceToken = token
                     activationPanel.visibility = View.GONE
-                    status.text = "TV ativada. Carregando anúncios..."
+                    status.text = "TV ativada. Carregando an煤ncios..."
                     startPlayer()
                 }
 
@@ -334,7 +333,7 @@ class MainActivity : Activity() {
     private fun startPlayer() {
         if (deviceToken.isNullOrEmpty()) return
 
-        status.text = "Buscando programação..."
+        status.text = "Buscando programa莽茫o..."
         status.visibility = View.VISIBLE
 
         loadPlaylist()
@@ -391,7 +390,7 @@ class MainActivity : Activity() {
                 if (responseCode !in 200..299) {
                     throw Exception(
                         JSONObject(response).optString(
-                            "error", "Erro ao buscar programação"
+                            "error", "Erro ao buscar programa莽茫o"
                         )
                     )
                 }
@@ -442,7 +441,7 @@ class MainActivity : Activity() {
 
             } catch (e: Exception) {
                 runOnUiThread {
-                    status.text = "Erro de conexão: ${e.message}"
+                    status.text = "Erro de conex茫o: ${e.message}"
                     status.visibility = View.VISIBLE
                 }
             }
@@ -471,20 +470,20 @@ class MainActivity : Activity() {
             setPadding(24, 24, 24, 24)
         }
         val mark = TextView(this).apply {
-            text = "✦"
+            text = "鉁�"
             textSize = 76f
             setTextColor(Color.rgb(242, 145, 48))
             gravity = Gravity.CENTER
         }
         val brand = TextView(this).apply {
-            text = "SERTÃO INDOOR"
+            text = "SERT脙O INDOOR"
             textSize = 42f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
         }
         val subtitle = TextView(this).apply {
-            text = "SINALIZAÇÃO DIGITAL"
+            text = "SINALIZA脟脙O DIGITAL"
             textSize = 17f
             letterSpacing = 0.22f
             setTextColor(Color.rgb(220, 225, 232))
@@ -506,7 +505,7 @@ class MainActivity : Activity() {
         }
         imageTimer = null
 
-        // Reaproveita o player para reduzir o intervalo entre vídeos.
+        // Reaproveita o player para reduzir o intervalo entre v铆deos.
         exoPlayer?.let {
             it.stop()
             it.clearMediaItems()
@@ -547,8 +546,8 @@ class MainActivity : Activity() {
         playItem(item)
     }
 
-    // Cancela apenas os temporizadores da mídia anterior. A imagem/vídeo atual
-    // continua visível enquanto o próximo anúncio é carregado.
+    // Cancela apenas os temporizadores da m铆dia anterior. A imagem/v铆deo atual
+    // continua vis铆vel enquanto o pr贸ximo an煤ncio 茅 carregado.
     private fun prepareNextMedia() {
         imageTimer?.let { handler.removeCallbacks(it) }
         imageTimer = null
@@ -556,7 +555,7 @@ class MainActivity : Activity() {
         clockUpdate = null
     }
 
-    // Só troca a tela depois que a próxima mídia estiver pronta para aparecer.
+    // S贸 troca a tela depois que a pr贸xima m铆dia estiver pronta para aparecer.
     private fun displayOnly(target: View) {
         weatherPanel?.let { if (it !== target) root.removeView(it) }
         if (weatherPanel !== target) weatherPanel = null
@@ -577,11 +576,11 @@ class MainActivity : Activity() {
         val mediaUrl = item.optString("media_url", "")
         val mediaType = item.optString("media_type", "").lowercase()
         val webUrl = item.optString("web_url", mediaUrl)
-        val title = item.optString("title", "Anúncio")
+        val title = item.optString("title", "An煤ncio")
         val duration = item.optInt("duration_seconds", 10).coerceAtLeast(1)
         val needsUrl = mediaType !in listOf("weather", "clock", "time") && !(mediaType == "web" && webUrl.isNotBlank())
         if (mediaUrl.isBlank() && needsUrl) {
-            status.text = "Mídia sem endereço: $title"
+            status.text = "M铆dia sem endere莽o: $title"
             status.visibility = View.VISIBLE
             handler.postDelayed({ nextMedia() }, 1500)
             return
@@ -589,11 +588,11 @@ class MainActivity : Activity() {
         status.visibility = View.GONE
         prepareNextMedia()
         if (mediaType != "video") {
-            // Pausa o vídeo anterior sem limpar seu último quadro da tela.
+            // Pausa o v铆deo anterior sem limpar seu 煤ltimo quadro da tela.
             exoPlayer?.pause()
         }
         if (mediaType in listOf("image", "video")) {
-            // Imagens e vídeos do Drive seguem a orientação definida para a TV.
+            // Imagens e v铆deos do Drive seguem a orienta莽茫o definida para a TV.
             applyOrientation(deviceOrientation)
         } else {
             val itemOrientation = item.optString("orientation", "landscape")
@@ -609,8 +608,8 @@ class MainActivity : Activity() {
         }
     }
 
-    // Baixa antecipadamente a próxima imagem da sequência normal para que a
-    // troca de imagem para imagem aconteça sem esperar a rede no fim do anúncio.
+    // Baixa antecipadamente a pr贸xima imagem da sequ锚ncia normal para que a
+    // troca de imagem para imagem aconte莽a sem esperar a rede no fim do an煤ncio.
     private fun prefetchNextImage() {
         if (playlist.length() == 0) return
         val nextIndex = (currentIndex + 1) % playlist.length()
@@ -637,7 +636,7 @@ class MainActivity : Activity() {
                     preloadedImageUrl = url
                 }
             } catch (_: Exception) {
-                // Se o pré-carregamento falhar, playImage fará o download normal.
+                // Se o pr茅-carregamento falhar, playImage far谩 o download normal.
             } finally {
                 connection?.disconnect()
             }
@@ -693,7 +692,7 @@ class MainActivity : Activity() {
                 connection.disconnect()
 
                 if (bitmap == null) {
-                    throw Exception("Não foi possível abrir a imagem.")
+                    throw Exception("N茫o foi poss铆vel abrir a imagem.")
                 }
 
                 runOnUiThread {
@@ -727,9 +726,9 @@ class MainActivity : Activity() {
 
     private fun playWeb(pageUrl: String, duration: Int) {
         val parsed = try { java.net.URL(pageUrl) } catch (_: Exception) { null }
-        if (parsed == null || (parsed.protocol != "http" && parsed.protocol != "https")) { status.text="Endereço de site inválido.";status.visibility=View.VISIBLE;handler.postDelayed({nextMedia()},2000);return }
+        if (parsed == null || (parsed.protocol != "http" && parsed.protocol != "https")) { status.text="Endere莽o de site inv谩lido.";status.visibility=View.VISIBLE;handler.postDelayed({nextMedia()},2000);return }
         status.visibility = View.GONE
-        // Mantém o anúncio anterior na tela até o site começar a ser exibido.
+        // Mant茅m o an煤ncio anterior na tela at茅 o site come莽ar a ser exibido.
         webView.visibility = View.GONE
         webView.loadUrl(pageUrl)
         val timer=Runnable{nextMedia()};imageTimer=timer;handler.postDelayed(timer,duration*1000L)
@@ -777,7 +776,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
         }
-        val eyebrow = label("SERTÃO INDOOR  •  CLIMA AO VIVO", 15f, Color.rgb(130, 211, 244), true)
+        val eyebrow = label("SERT脙O INDOOR  鈥�  CLIMA AO VIVO", 15f, Color.rgb(130, 211, 244), true)
         val city = label("LAGOA GRANDE  |  PERNAMBUCO", if (isLandscape) 23f else 19f, white, true)
         header.addView(eyebrow)
         header.addView(city)
@@ -794,10 +793,10 @@ class MainActivity : Activity() {
             background = gradient(Color.rgb(31, 91, 139), Color.rgb(22, 67, 112), 32f)
             setPadding(24, 22, 24, 22)
         }
-        val weatherIcon = label("☀️", if (isLandscape) 68f else 58f, white)
-        val temperature = label("--°", if (isLandscape) 104f else 88f, white, true)
-        val description = label("Carregando previsão...", if (isLandscape) 25f else 21f, white, true)
-        val feels = label("Sensação térmica: --°", 17f, muted)
+        val weatherIcon = label("鈽€锔�", if (isLandscape) 68f else 58f, white)
+        val temperature = label("--掳", if (isLandscape) 104f else 88f, white, true)
+        val description = label("Carregando previs茫o...", if (isLandscape) 25f else 21f, white, true)
+        val feels = label("Sensa莽茫o t茅rmica: --掳", 17f, muted)
         hero.addView(weatherIcon)
         hero.addView(temperature)
         hero.addView(description)
@@ -823,8 +822,8 @@ class MainActivity : Activity() {
             return Pair(card, value)
         }
 
-        val humidityCard = statCard("💧", "Umidade", "--%")
-        val windCard = statCard("💨", "Vento", "-- km/h")
+        val humidityCard = statCard("馃挧", "Umidade", "--%")
+        val windCard = statCard("馃挩", "Vento", "-- km/h")
         if (isLandscape) {
             stats.addView(humidityCard.first, LinearLayout.LayoutParams(0, 0, 1f).apply {
                 width = LinearLayout.LayoutParams.MATCH_PARENT
@@ -850,7 +849,7 @@ class MainActivity : Activity() {
             content.addView(stats, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
 
-        val updated = label("Atualizando informações meteorológicas...", 13f, muted)
+        val updated = label("Atualizando informa莽玫es meteorol贸gicas...", 13f, muted)
         updated.setPadding(0, 16, 0, 0)
         panel.addView(header)
         panel.addView(content, LinearLayout.LayoutParams(
@@ -879,30 +878,30 @@ class MainActivity : Activity() {
                 val wind = current.optDouble("wind_speed_10m", 0.0).toInt()
                 val code = current.optInt("weather_code", 0)
                 val (condition, icon) = when (code) {
-                    0 -> "Céu limpo" to "☀️"
-                    1 -> "Predominantemente limpo" to "🌤️"
-                    2 -> "Parcialmente nublado" to "⛅"
-                    3 -> "Nublado" to "☁️"
-                    45, 48 -> "Neblina" to "🌫️"
-                    51, 53, 55 -> "Garoa" to "🌦️"
-                    61, 63, 65 -> "Chuva" to "🌧️"
-                    80, 81, 82 -> "Pancadas de chuva" to "🌧️"
-                    95, 96, 99 -> "Trovoadas" to "⛈️"
-                    else -> "Condição do tempo" to "🌤️"
+                    0 -> "C茅u limpo" to "鈽€锔�"
+                    1 -> "Predominantemente limpo" to "馃尋锔�"
+                    2 -> "Parcialmente nublado" to "鉀�"
+                    3 -> "Nublado" to "鈽侊笍"
+                    45, 48 -> "Neblina" to "馃尗锔�"
+                    51, 53, 55 -> "Garoa" to "馃對锔�"
+                    61, 63, 65 -> "Chuva" to "馃導锔�"
+                    80, 81, 82 -> "Pancadas de chuva" to "馃導锔�"
+                    95, 96, 99 -> "Trovoadas" to "鉀堬笍"
+                    else -> "Condi莽茫o do tempo" to "馃尋锔�"
                 }
                 runOnUiThread {
-                    temperature.text = "$temp°"
+                    temperature.text = "$temp掳"
                     weatherIcon.text = icon
                     description.text = condition
-                    feels.text = "Sensação térmica: $feelsLike°"
+                    feels.text = "Sensa莽茫o t茅rmica: $feelsLike掳"
                     humidityCard.second.text = "$humidity%"
                     windCard.second.text = "$wind km/h"
-                    updated.text = "DADOS ATUALIZADOS  •  ${SimpleDateFormat("HH:mm", Locale("pt", "BR")).format(Date())}"
+                    updated.text = "DADOS ATUALIZADOS  鈥�  ${SimpleDateFormat("HH:mm", Locale("pt", "BR")).format(Date())}"
                 }
             } catch (_: Exception) {
                 runOnUiThread {
-                    description.text = "Previsão indisponível"
-                    updated.text = "Confira a conexão com a internet"
+                    description.text = "Previs茫o indispon铆vel"
+                    updated.text = "Confira a conex茫o com a internet"
                 }
             }
         }
@@ -924,7 +923,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.rgb(12, 22, 35))
         }
         val label = TextView(this).apply {
-            text = "HORÁRIO DE BRASÍLIA"
+            text = "HOR脕RIO DE BRAS脥LIA"
             textSize = 22f
             letterSpacing = 0.18f
             setTextColor(Color.rgb(242, 145, 48))
@@ -999,7 +998,7 @@ class MainActivity : Activity() {
             }
             override fun onPlayerError(error: PlaybackException) {
                 if (player === exoPlayer) {
-                    status.text = "Erro no vídeo: ${error.message ?: "falha de reprodução"}"
+                    status.text = "Erro no v铆deo: ${error.message ?: "falha de reprodu莽茫o"}"
                     status.visibility = View.VISIBLE
                     handler.postDelayed({ nextMedia() }, 1500)
                 } else if (player === preloadedVideoPlayer) {
@@ -1012,8 +1011,8 @@ class MainActivity : Activity() {
         return player
     }
 
-    // Prepara o próximo vídeo em um segundo ExoPlayer enquanto o atual ainda toca.
-    // Assim a conexão e o buffer inicial são feitos antes da troca de anúncio.
+    // Prepara o pr贸ximo v铆deo em um segundo ExoPlayer enquanto o atual ainda toca.
+    // Assim a conex茫o e o buffer inicial s茫o feitos antes da troca de an煤ncio.
     private fun preloadNextVideo() {
         if (playingRandom || playlist.length() < 2) return
         val nextIndex = (currentIndex + 1) % playlist.length()
@@ -1056,7 +1055,7 @@ class MainActivity : Activity() {
                 if (readyNext.playbackState == Player.STATE_READY) {
                     switchToPreloadedVideo(mediaUrl, readyNext)
                 } else {
-                    // Mantém o último quadro do vídeo anterior até o próximo estar pronto.
+                    // Mant茅m o 煤ltimo quadro do v铆deo anterior at茅 o pr贸ximo estar pronto.
                     pendingVideoUrl = mediaUrl
                     readyNext.addListener(object : Player.Listener {
                         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -1080,7 +1079,7 @@ class MainActivity : Activity() {
             preloadNextVideo()
             prefetchNextImage()
         } catch (e: Exception) {
-            status.text = "Erro no vídeo: ${e.message}"
+            status.text = "Erro no v铆deo: ${e.message}"
             status.visibility = View.VISIBLE
             handler.postDelayed({ nextMedia() }, 1500)
         }
@@ -1164,4 +1163,3 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 }
-
