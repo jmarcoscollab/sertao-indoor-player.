@@ -2,6 +2,7 @@ package com.sertaoindoor.player
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.Handler
@@ -11,20 +12,15 @@ import android.view.View
 import android.widget.*
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.webkit.WebResourceRequest
+import android.webkit.WebChromeClient
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
 
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -49,33 +45,33 @@ class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private lateinit var playerView: PlayerView
     private lateinit var imageView: ImageView
-    private lateinit var webView: WebView
-    private var weatherPanel: LinearLayout? = null
-    private var clockPanel: LinearLayout? = null
-    private var emptyPanel: LinearLayout? = null
-    private var clockUpdate: Runnable? = null
+    private var webView: WebView? = null
     private lateinit var status: TextView
     private lateinit var activationPanel: LinearLayout
     private lateinit var codeInput: EditText
     private lateinit var activateButton: Button
 
+    // Player de vídeo atual
     private var exoPlayer: ExoPlayer? = null
-    private var preloadedVideoPlayer: ExoPlayer? = null
-    @Volatile private var preloadedVideoUrl: String? = null
-    private var pendingVideoUrl: String? = null
-    private var deviceOrientation: String = "landscape"
+
+    // Player do próximo vídeo
+    private var nextVideoPlayer: ExoPlayer? = null
+
     private var deviceToken: String? = null
     private var playlist = JSONArray()
-    private var randomPlaylist = JSONArray()
     private var currentIndex = 0
-    private var playingRandom = false
-    private var adsSinceRandom = 0
-    private var lastRandomAt = 0L
-    private var lastRandomScheduleId = ""
+
     private var imageTimer: Runnable? = null
     private var lastPlaylistSignature = ""
-    @Volatile private var preloadedImageUrl: String? = null
-    @Volatile private var preloadedImageBitmap: android.graphics.Bitmap? = null
+
+    // Próxima imagem carregada antecipadamente
+    private var preloadedBitmap: Bitmap? = null
+    private var preloadedImageIndex = -1
+
+    // Índice do próximo vídeo preparado
+    private var preloadedVideoIndex = -1
+
+    private var playbackGeneration = 0
 
     private val pollInterval = 60_000L
 
@@ -111,39 +107,9 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.BLACK)
         }
 
-        webView = WebView(this).apply {
-            visibility = View.GONE
-            setBackgroundColor(Color.BLACK)
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.loadsImagesAutomatically = true
-            settings.mediaPlaybackRequiresUserGesture = false
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                    val scheme = request?.url?.scheme?.lowercase()
-                    return scheme != "http" && scheme != "https"
-                }
-
-                override fun onPageCommitVisible(view: WebView?, url: String?) {
-                    if (view === webView) {
-                        displayOnly(webView)
-                    }
-                }
-
-                override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {
-                    if (request?.isForMainFrame == true) {
-                        status.text = "Erro ao abrir p谩gina: ${error?.description ?: "falha de conex茫o"}"
-                        status.visibility = View.VISIBLE
-                        handler.postDelayed({ nextMedia() }, 3000)
-                    }
-                }
-            }
-        }
-
         playerView = PlayerView(this).apply {
             visibility = View.GONE
             useController = false
-            setKeepContentOnPlayerReset(true)
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             setBackgroundColor(Color.BLACK)
         }
@@ -156,8 +122,6 @@ class MainActivity : Activity() {
             )
         )
 
-        root.addView(webView,FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,FrameLayout.LayoutParams.MATCH_PARENT))
-
         root.addView(
             playerView,
             FrameLayout.LayoutParams(
@@ -167,7 +131,7 @@ class MainActivity : Activity() {
         )
 
         status = TextView(this).apply {
-            text = "Aguardando ativa莽茫o"
+            text = "Aguardando ativação"
             textSize = 15f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
@@ -191,7 +155,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "SERT脙O INDOOR"
+            text = "SERTÃO INDOOR"
             textSize = 30f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
@@ -199,14 +163,14 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "Player de an煤ncios"
+            text = "Player de anúncios"
             textSize = 17f
             setTextColor(0xFFFFC107.toInt())
             gravity = Gravity.CENTER
         }
 
         codeInput = EditText(this).apply {
-            hint = "Digite o c贸digo de ativa莽茫o"
+            hint = "Digite o código de ativação"
             textSize = 20f
             gravity = Gravity.CENTER
             setSingleLine(true)
@@ -236,12 +200,11 @@ class MainActivity : Activity() {
 
         setContentView(root)
     }
-
-    private fun activateDevice() {
+        private fun activateDevice() {
         val code = codeInput.text.toString().trim()
 
         if (code.isEmpty()) {
-            status.text = "Digite o c贸digo de ativa莽茫o."
+            status.text = "Digite o código de ativação."
             return
         }
 
@@ -290,7 +253,7 @@ class MainActivity : Activity() {
                     throw Exception(
                         JSONObject(response).optString(
                             "error",
-                            "C贸digo inv谩lido ou erro no servidor."
+                            "Código inválido ou erro no servidor."
                         )
                     )
                 }
@@ -300,7 +263,7 @@ class MainActivity : Activity() {
 
                 if (token.isEmpty()) {
                     throw Exception(
-                        "O servidor n茫o retornou o token da TV."
+                        "O servidor não retornou o token da TV."
                     )
                 }
 
@@ -317,7 +280,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     deviceToken = token
                     activationPanel.visibility = View.GONE
-                    status.text = "TV ativada. Carregando an煤ncios..."
+                    status.text = "TV ativada. Carregando anúncios..."
                     startPlayer()
                 }
 
@@ -333,7 +296,7 @@ class MainActivity : Activity() {
     private fun startPlayer() {
         if (deviceToken.isNullOrEmpty()) return
 
-        status.text = "Buscando programa莽茫o..."
+        status.text = "Buscando programação..."
         status.visibility = View.VISIBLE
 
         loadPlaylist()
@@ -390,7 +353,7 @@ class MainActivity : Activity() {
                 if (responseCode !in 200..299) {
                     throw Exception(
                         JSONObject(response).optString(
-                            "error", "Erro ao buscar programa莽茫o"
+                            "error", "Erro ao buscar programação"
                         )
                     )
                 }
@@ -408,40 +371,29 @@ class MainActivity : Activity() {
                 val signature = newPlaylist.toString()
 
                 runOnUiThread {
-                    deviceOrientation = orientation
                     applyOrientation(orientation)
 
                     if (signature != lastPlaylistSignature) {
                         lastPlaylistSignature = signature
-                        preloadedImageBitmap?.recycle()
-                        preloadedImageBitmap = null
-                        preloadedImageUrl = null
-                        playlist = JSONArray()
-                        randomPlaylist = JSONArray()
-                        for (i in 0 until newPlaylist.length()) {
-                            val entry = newPlaylist.optJSONObject(i) ?: continue
-                            if (entry.optString("random_mode", "none") != "none") randomPlaylist.put(entry)
-                            else playlist.put(entry)
-                        }
-                        currentIndex = 0
-                        playingRandom = false
-                        adsSinceRandom = 0
-                        lastRandomAt = System.currentTimeMillis()
-                        lastRandomScheduleId = ""
 
-                        if (playlist.length() > 0 || randomPlaylist.length() > 0) {
+                        clearPreloadedMedia()
+
+                        playlist = newPlaylist
+                        currentIndex = 0
+
+                        if (playlist.length() > 0) {
                             playCurrent()
                         } else {
                             showEmptyPlaylist()
                         }
-                    } else if (playlist.length() == 0 && randomPlaylist.length() == 0) {
+                    } else if (playlist.length() == 0) {
                         showEmptyPlaylist()
                     }
                 }
 
             } catch (e: Exception) {
                 runOnUiThread {
-                    status.text = "Erro de conex茫o: ${e.message}"
+                    status.text = "Erro de conexão: ${e.message}"
                     status.visibility = View.VISIBLE
                 }
             }
@@ -458,82 +410,56 @@ class MainActivity : Activity() {
         }
     }
 
+    // Remove somente os conteúdos que estavam pré-carregados.
+    private fun clearPreloadedMedia() {
+        nextVideoPlayer?.release()
+        nextVideoPlayer = null
+
+        preloadedVideoIndex = -1
+        preloadedBitmap = null
+        preloadedImageIndex = -1
+    }
+
     private fun showEmptyPlaylist() {
         stopCurrentMedia()
-        preloadedVideoPlayer?.release()
-        preloadedVideoPlayer = null
-        preloadedVideoUrl = null
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.rgb(12, 22, 35))
-            setPadding(24, 24, 24, 24)
-        }
-        val mark = TextView(this).apply {
-            text = "鉁�"
-            textSize = 76f
-            setTextColor(Color.rgb(242, 145, 48))
-            gravity = Gravity.CENTER
-        }
-        val brand = TextView(this).apply {
-            text = "SERT脙O INDOOR"
-            textSize = 42f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-        }
-        val subtitle = TextView(this).apply {
-            text = "SINALIZA脟脙O DIGITAL"
-            textSize = 17f
-            letterSpacing = 0.22f
-            setTextColor(Color.rgb(220, 225, 232))
-            gravity = Gravity.CENTER
-        }
-        panel.addView(mark)
-        panel.addView(brand)
-        panel.addView(subtitle)
-        root.addView(panel, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-        emptyPanel = panel
+        clearPreloadedMedia()
+
+        status.text = "Nenhum anúncio na programação."
+        status.visibility = View.VISIBLE
     }
 
     private fun stopCurrentMedia() {
         imageTimer?.let {
             handler.removeCallbacks(it)
         }
+
         imageTimer = null
 
-        // Reaproveita o player para reduzir o intervalo entre v铆deos.
         exoPlayer?.let {
-            it.stop()
-            it.clearMediaItems()
+            playerView.player = null
+            it.release()
         }
 
+        exoPlayer = null
+
         playerView.visibility = View.GONE
-        webView.stopLoading()
-        webView.visibility = View.GONE
-        weatherPanel?.let { root.removeView(it) }
-        weatherPanel = null
-        clockUpdate?.let { handler.removeCallbacks(it) }
-        clockUpdate = null
-        clockPanel?.let { root.removeView(it) }
-        clockPanel = null
-        emptyPanel?.let { root.removeView(it) }
-        emptyPanel = null
 
         imageView.setImageDrawable(null)
         imageView.visibility = View.GONE
+
+        webView?.let { view ->
+            root.removeView(view)
+            view.stopLoading()
+            view.loadUrl("about:blank")
+            view.removeAllViews()
+            view.destroy()
+        }
+        webView = null
     }
 
     private fun playCurrent() {
         if (playlist.length() == 0) {
-            if (randomPlaylist.length() > 0) {
-                playRandomOnly()
-            } else {
-                showEmptyPlaylist()
-            }
+            showEmptyPlaylist()
             return
         }
 
@@ -541,625 +467,488 @@ class MainActivity : Activity() {
             currentIndex = 0
         }
 
+        playbackGeneration++
+
+        val generation = playbackGeneration
+
         val item = playlist.optJSONObject(currentIndex)
-        if (item == null) { nextMedia(); return }
-        playItem(item)
-    }
 
-    // Cancela apenas os temporizadores da m铆dia anterior. A imagem/v铆deo atual
-    // continua vis铆vel enquanto o pr贸ximo an煤ncio 茅 carregado.
-    private fun prepareNextMedia() {
-        imageTimer?.let { handler.removeCallbacks(it) }
-        imageTimer = null
-        clockUpdate?.let { handler.removeCallbacks(it) }
-        clockUpdate = null
-    }
-
-    // S贸 troca a tela depois que a pr贸xima m铆dia estiver pronta para aparecer.
-    private fun displayOnly(target: View) {
-        weatherPanel?.let { if (it !== target) root.removeView(it) }
-        if (weatherPanel !== target) weatherPanel = null
-        clockPanel?.let { if (it !== target) root.removeView(it) }
-        if (clockPanel !== target) clockPanel = null
-        emptyPanel?.let { if (it !== target) root.removeView(it) }
-        if (emptyPanel !== target) emptyPanel = null
-
-        imageView.visibility = if (target === imageView) View.VISIBLE else View.GONE
-        playerView.visibility = if (target === playerView) View.VISIBLE else View.GONE
-        webView.visibility = if (target === webView) View.VISIBLE else View.GONE
-        target.visibility = View.VISIBLE
-        target.bringToFront()
-        status.bringToFront()
-    }
-
-    private fun playItem(item: JSONObject) {
-        val mediaUrl = item.optString("media_url", "")
-        val mediaType = item.optString("media_type", "").lowercase()
-        val webUrl = item.optString("web_url", mediaUrl)
-        val title = item.optString("title", "An煤ncio")
-        val duration = item.optInt("duration_seconds", 10).coerceAtLeast(1)
-        val needsUrl = mediaType !in listOf("weather", "clock", "time") && !(mediaType == "web" && webUrl.isNotBlank())
-        if (mediaUrl.isBlank() && needsUrl) {
-            status.text = "M铆dia sem endere莽o: $title"
-            status.visibility = View.VISIBLE
-            handler.postDelayed({ nextMedia() }, 1500)
+        if (item == null) {
+            nextMedia()
             return
         }
-        status.visibility = View.GONE
-        prepareNextMedia()
-        if (mediaType != "video") {
-            // Pausa o v铆deo anterior sem limpar seu 煤ltimo quadro da tela.
-            exoPlayer?.pause()
-        }
-        if (mediaType in listOf("image", "video")) {
-            // Imagens e v铆deos do Drive seguem a orienta莽茫o definida para a TV.
-            applyOrientation(deviceOrientation)
-        } else {
-            val itemOrientation = item.optString("orientation", "landscape")
-            applyOrientation(itemOrientation)
-        }
-        when (mediaType) {
-            "image" -> playImage(mediaUrl, duration)
-            "video" -> playVideo(mediaUrl)
-            "web" -> playWeb(webUrl, duration)
-            "weather" -> playWeather(duration)
-            "clock", "time" -> playClock(duration)
-            else -> nextMedia()
-        }
-    }
 
-    // Baixa antecipadamente a pr贸xima imagem da sequ锚ncia normal para que a
-    // troca de imagem para imagem aconte莽a sem esperar a rede no fim do an煤ncio.
-    private fun prefetchNextImage() {
-        if (playlist.length() == 0) return
-        val nextIndex = (currentIndex + 1) % playlist.length()
-        val nextItem = playlist.optJSONObject(nextIndex) ?: return
-        if (nextItem.optString("media_type", "").lowercase() != "image") return
-        val url = nextItem.optString("media_url", "")
-        if (url.isBlank() || url == preloadedImageUrl) return
-        val token = deviceToken ?: return
+        val mediaUrl = item.optString("media_url", "")
+        val mediaType = item.optString("media_type", "")
+        val title = item.optString("title", "Anúncio")
+        val duration = item.optInt("duration_seconds", 10)
+            .coerceAtLeast(1)
 
-        executor.execute {
-            var connection: HttpURLConnection? = null
-            try {
-                connection = URL(url).openConnection() as HttpURLConnection
-                connection.requestMethod = "GET"
-                connection.connectTimeout = 15000
-                connection.readTimeout = 30000
-                connection.setRequestProperty("Authorization", "Bearer $token")
-                connection.setRequestProperty("apikey", supabaseAnonKey)
-                if (connection.responseCode !in 200..299) return@execute
-                val bitmap = connection.inputStream.use { BitmapFactory.decodeStream(it) }
-                if (bitmap != null) {
-                    preloadedImageBitmap?.recycle()
-                    preloadedImageBitmap = bitmap
-                    preloadedImageUrl = url
+        if (mediaUrl.isEmpty()) {
+            status.text = "Mídia sem endereço: $title"
+            status.visibility = View.VISIBLE
+
+            handler.postDelayed({
+                if (generation == playbackGeneration) {
+                    nextMedia()
                 }
-            } catch (_: Exception) {
-                // Se o pr茅-carregamento falhar, playImage far谩 o download normal.
-            } finally {
-                connection?.disconnect()
+            }, 1000)
+
+            return
+        }
+                status.visibility = View.GONE
+
+        stopCurrentMedia()
+
+        val normalizedType = mediaType.trim().lowercase()
+        when {
+            normalizedType == "image" || normalizedType.startsWith("image/") ->
+                playImage(mediaUrl, duration, generation)
+            isVideoMedia(normalizedType, mediaUrl) ->
+                playVideo(mediaUrl)
+            normalizedType in listOf("website", "site", "web", "url", "html") ->
+                playWebsite(mediaUrl, duration, generation)
+            else -> {
+                status.text = "Tipo de anúncio não suportado: ${mediaType.ifBlank { "vazio" }}"
+                status.visibility = View.VISIBLE
+                handler.postDelayed({
+                    if (generation == playbackGeneration) nextMedia()
+                }, 2000)
             }
         }
     }
 
-    private fun playImage(mediaUrl: String, duration: Int) {
-        val token = deviceToken ?: return
+    // Exibe um site dentro do próprio player da TV Box.
+    private fun playWebsite(
+        siteUrl: String,
+        duration: Int,
+        generation: Int
+    ) {
+        val parsed = try {
+            URL(siteUrl)
+        } catch (_: Exception) {
+            null
+        }
 
-        val cachedBitmap = if (preloadedImageUrl == mediaUrl) preloadedImageBitmap else null
-        if (cachedBitmap != null) {
-            preloadedImageBitmap = null
-            preloadedImageUrl = null
-            imageView.setImageBitmap(cachedBitmap)
-            displayOnly(imageView)
-            status.visibility = View.GONE
-            val cachedTimer = Runnable { nextMedia() }
-            imageTimer = cachedTimer
-            handler.postDelayed(cachedTimer, duration * 1000L)
-            prefetchNextImage()
+        if (parsed == null ||
+            (parsed.protocol != "http" && parsed.protocol != "https")
+        ) {
+            status.text = "Endereço de site inválido."
+            status.visibility = View.VISIBLE
+            handler.postDelayed({
+                if (generation == playbackGeneration) nextMedia()
+            }, 2000)
             return
         }
 
+        val browser = WebView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.loadsImagesAutomatically = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    if (generation == playbackGeneration) {
+                        status.visibility = View.GONE
+                    }
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: android.webkit.WebResourceRequest?,
+                    error: android.webkit.WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame == true &&
+                        generation == playbackGeneration
+                    ) {
+                        status.text = "Não foi possível carregar o site."
+                        status.visibility = View.VISIBLE
+                    }
+                }
+            }
+            webChromeClient = WebChromeClient()
+        }
+
+        webView = browser
+        root.addView(
+            browser,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        browser.bringToFront()
+        status.bringToFront()
+        status.text = "Carregando site..."
+        status.visibility = View.VISIBLE
+        browser.loadUrl(siteUrl)
+
+        preloadNextMedia()
+
+        val timer = Runnable {
+            if (generation == playbackGeneration) {
+                nextMedia()
+            }
+        }
+        imageTimer = timer
+        handler.postDelayed(timer, duration * 1000L)
+    }
+
+    // Faz o download de uma imagem. As credenciais da TV são enviadas
+    // somente quando o endereço pertence ao Supabase.
+    private fun downloadBitmap(mediaUrl: String): Bitmap {
+        val connection = URL(mediaUrl)
+            .openConnection() as HttpURLConnection
+
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 20000
+            connection.readTimeout = 60000
+            connection.instanceFollowRedirects = true
+
+            val host = try {
+                URL(mediaUrl).host.lowercase()
+            } catch (_: Exception) {
+                ""
+            }
+
+            if (host == "epptcultindwvzcbltgw.supabase.co" || host.endsWith(".supabase.co")) {
+                val token = deviceToken
+                    ?: throw Exception("TV não ativada.")
+                connection.setRequestProperty("Authorization", "Bearer $token")
+                connection.setRequestProperty("apikey", supabaseAnonKey)
+            }
+
+            val responseCode = connection.responseCode
+            if (responseCode !in 200..299) {
+                throw Exception("Erro ao baixar imagem: HTTP $responseCode")
+            }
+
+            val bitmap = connection.inputStream.use {
+                BitmapFactory.decodeStream(it)
+            }
+
+            return bitmap
+                ?: throw Exception("O endereço não retornou uma imagem válida.")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun playImage(
+        mediaUrl: String,
+        duration: Int,
+        generation: Int
+    ) {
+        // Verifica se a imagem já foi carregada antecipadamente.
+        val cachedBitmap =
+            if (preloadedImageIndex == currentIndex) {
+                preloadedBitmap
+            } else {
+                null
+            }
+
+        if (cachedBitmap != null) {
+            preloadedBitmap = null
+            preloadedImageIndex = -1
+
+            showImage(cachedBitmap, duration, generation)
+            return
+        }
+
+        val imageIndex = currentIndex
+
         executor.execute {
             try {
-                val connection = URL(mediaUrl)
-                    .openConnection() as HttpURLConnection
-
-                connection.requestMethod = "GET"
-                connection.connectTimeout = 20000
-                connection.readTimeout = 60000
-
-                connection.setRequestProperty(
-                    "Authorization", "Bearer $token"
-                )
-
-                connection.setRequestProperty(
-                    "apikey", supabaseAnonKey
-                )
-
-                val responseCode = connection.responseCode
-
-                if (responseCode !in 200..299) {
-                    throw Exception(
-                        "Erro ao baixar imagem: $responseCode"
-                    )
-                }
-
-                val bitmap = connection.inputStream.use {
-                    BitmapFactory.decodeStream(it)
-                }
-
-                connection.disconnect()
-
-                if (bitmap == null) {
-                    throw Exception("N茫o foi poss铆vel abrir a imagem.")
-                }
+                val bitmap = downloadBitmap(mediaUrl)
 
                 runOnUiThread {
-                    imageView.setImageBitmap(bitmap)
-                    displayOnly(imageView)
-                    status.visibility = View.GONE
-
-                    val timer = Runnable {
-                        nextMedia()
+                    if (generation != playbackGeneration) {
+                        return@runOnUiThread
                     }
 
-                    imageTimer = timer
-                    handler.postDelayed(
-                        timer, duration * 1000L
-                    )
-                    prefetchNextImage()
+                    showImage(bitmap, duration, generation)
                 }
 
             } catch (e: Exception) {
                 runOnUiThread {
-                    status.text = "Erro na imagem: ${e.message}"
-                    status.visibility = View.VISIBLE
+                    if (generation == playbackGeneration) {
+                        status.text = "Erro na imagem: ${e.message}"
+                        status.visibility = View.VISIBLE
 
-                    handler.postDelayed({
-                        nextMedia()
-                    }, 3000)
+                        handler.postDelayed({
+                            if (generation == playbackGeneration) {
+                                nextMedia()
+                            }
+                        }, 2000)
+                    }
                 }
             }
         }
     }
 
-    private fun playWeb(pageUrl: String, duration: Int) {
-        val parsed = try { java.net.URL(pageUrl) } catch (_: Exception) { null }
-        if (parsed == null || (parsed.protocol != "http" && parsed.protocol != "https")) { status.text="Endere莽o de site inv谩lido.";status.visibility=View.VISIBLE;handler.postDelayed({nextMedia()},2000);return }
-        status.visibility = View.GONE
-        // Mant茅m o an煤ncio anterior na tela at茅 o site come莽ar a ser exibido.
-        webView.visibility = View.GONE
-        webView.loadUrl(pageUrl)
-        val timer=Runnable{nextMedia()};imageTimer=timer;handler.postDelayed(timer,duration*1000L)
-    }
+    private fun showImage(
+        bitmap: Bitmap,
+        duration: Int,
+        generation: Int
+    ) {
+        if (generation != playbackGeneration) return
 
-    private fun playWeather(duration: Int) {
-        imageView.visibility = View.GONE
         playerView.visibility = View.GONE
-        webView.visibility = View.GONE
+
+        imageView.setImageBitmap(bitmap)
+        imageView.visibility = View.VISIBLE
+
         status.visibility = View.GONE
 
-        val isLandscape = resources.configuration.orientation ==
-            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        // Enquanto a imagem atual aparece, prepara a próxima.
+        preloadNextMedia()
 
-        fun gradient(start: Int, end: Int, radius: Float = 28f): GradientDrawable =
-            GradientDrawable(
-                if (isLandscape) GradientDrawable.Orientation.TL_BR
-                else GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(start, end)
-            ).apply { cornerRadius = radius }
-
-        fun label(value: String, size: Float, color: Int, bold: Boolean = false): TextView =
-            TextView(this).apply {
-                text = value
-                textSize = size
-                setTextColor(color)
-                gravity = Gravity.CENTER
-                if (bold) setTypeface(null, Typeface.BOLD)
-            }
-
-        val white = Color.WHITE
-        val muted = Color.rgb(205, 221, 240)
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding( if (isLandscape) 54 else 28, if (isLandscape) 30 else 24,
-                if (isLandscape) 54 else 28, if (isLandscape) 30 else 24 )
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.rgb(8, 24, 48), Color.rgb(17, 65, 105), Color.rgb(23, 111, 145))
-            )
-        }
-
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-        }
-        val eyebrow = label("SERT脙O INDOOR  鈥�  CLIMA AO VIVO", 15f, Color.rgb(130, 211, 244), true)
-        val city = label("LAGOA GRANDE  |  PERNAMBUCO", if (isLandscape) 23f else 19f, white, true)
-        header.addView(eyebrow)
-        header.addView(city)
-
-        val content = LinearLayout(this).apply {
-            orientation = if (isLandscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(0, if (isLandscape) 20 else 14, 0, 0)
-        }
-
-        val hero = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            background = gradient(Color.rgb(31, 91, 139), Color.rgb(22, 67, 112), 32f)
-            setPadding(24, 22, 24, 22)
-        }
-        val weatherIcon = label("鈽€锔�", if (isLandscape) 68f else 58f, white)
-        val temperature = label("--掳", if (isLandscape) 104f else 88f, white, true)
-        val description = label("Carregando previs茫o...", if (isLandscape) 25f else 21f, white, true)
-        val feels = label("Sensa莽茫o t茅rmica: --掳", 17f, muted)
-        hero.addView(weatherIcon)
-        hero.addView(temperature)
-        hero.addView(description)
-        hero.addView(feels)
-
-        val stats = LinearLayout(this).apply {
-            orientation = if (isLandscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(if (isLandscape) 18 else 0, if (isLandscape) 0 else 16, 0, 0)
-        }
-
-        fun statCard(icon: String, title: String, initial: String): Pair<LinearLayout, TextView> {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                background = gradient(Color.rgb(34, 79, 119), Color.rgb(22, 57, 93), 24f)
-                setPadding(18, 18, 18, 18)
-            }
-            card.addView(label(icon, 30f, white))
-            card.addView(label(title.uppercase(Locale("pt", "BR")), 13f, muted, true))
-            val value = label(initial, 27f, white, true)
-            card.addView(value)
-            return Pair(card, value)
-        }
-
-        val humidityCard = statCard("馃挧", "Umidade", "--%")
-        val windCard = statCard("馃挩", "Vento", "-- km/h")
-        if (isLandscape) {
-            stats.addView(humidityCard.first, LinearLayout.LayoutParams(0, 0, 1f).apply {
-                width = LinearLayout.LayoutParams.MATCH_PARENT
-                height = 0
-                weight = 1f
-                bottomMargin = 14
-            })
-            stats.addView(windCard.first, LinearLayout.LayoutParams(0, 0, 1f).apply {
-                width = LinearLayout.LayoutParams.MATCH_PARENT
-                height = 0
-                weight = 1f
-            })
-            content.addView(hero, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.45f))
-            content.addView(stats, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.8f))
-        } else {
-            stats.addView(humidityCard.first, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = 8
-            })
-            stats.addView(windCard.first, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = 8
-            })
-            content.addView(hero, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-            content.addView(stats, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        }
-
-        val updated = label("Atualizando informa莽玫es meteorol贸gicas...", 13f, muted)
-        updated.setPadding(0, 16, 0, 0)
-        panel.addView(header)
-        panel.addView(content, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-        ))
-        panel.addView(updated)
-        root.addView(panel, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-        weatherPanel = panel
-        displayOnly(panel)
-
-        executor.execute {
-            try {
-                val address = URL("https://api.open-meteo.com/v1/forecast?latitude=-8.99&longitude=-40.27&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&timezone=America%2FRecife")
-                val connection = address.openConnection() as HttpURLConnection
-                connection.connectTimeout = 12000
-                connection.readTimeout = 12000
-                val response = connection.inputStream.bufferedReader().use { it.readText() }
-                connection.disconnect()
-                val current = JSONObject(response).getJSONObject("current")
-                val temp = current.optDouble("temperature_2m", 0.0).toInt()
-                val feelsLike = current.optDouble("apparent_temperature", 0.0).toInt()
-                val humidity = current.optInt("relative_humidity_2m", 0)
-                val wind = current.optDouble("wind_speed_10m", 0.0).toInt()
-                val code = current.optInt("weather_code", 0)
-                val (condition, icon) = when (code) {
-                    0 -> "C茅u limpo" to "鈽€锔�"
-                    1 -> "Predominantemente limpo" to "馃尋锔�"
-                    2 -> "Parcialmente nublado" to "鉀�"
-                    3 -> "Nublado" to "鈽侊笍"
-                    45, 48 -> "Neblina" to "馃尗锔�"
-                    51, 53, 55 -> "Garoa" to "馃對锔�"
-                    61, 63, 65 -> "Chuva" to "馃導锔�"
-                    80, 81, 82 -> "Pancadas de chuva" to "馃導锔�"
-                    95, 96, 99 -> "Trovoadas" to "鉀堬笍"
-                    else -> "Condi莽茫o do tempo" to "馃尋锔�"
-                }
-                runOnUiThread {
-                    temperature.text = "$temp掳"
-                    weatherIcon.text = icon
-                    description.text = condition
-                    feels.text = "Sensa莽茫o t茅rmica: $feelsLike掳"
-                    humidityCard.second.text = "$humidity%"
-                    windCard.second.text = "$wind km/h"
-                    updated.text = "DADOS ATUALIZADOS  鈥�  ${SimpleDateFormat("HH:mm", Locale("pt", "BR")).format(Date())}"
-                }
-            } catch (_: Exception) {
-                runOnUiThread {
-                    description.text = "Previs茫o indispon铆vel"
-                    updated.text = "Confira a conex茫o com a internet"
-                }
+        val timer = Runnable {
+            if (generation == playbackGeneration) {
+                nextMedia()
             }
         }
 
-        val timer = Runnable { nextMedia() }
         imageTimer = timer
-        handler.postDelayed(timer, duration * 1000L)
-    }
 
-    private fun playClock(duration: Int) {
-        imageView.visibility = View.GONE
-        playerView.visibility = View.GONE
-        webView.visibility = View.GONE
-        status.visibility = View.GONE
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(28, 24, 28, 24)
-            setBackgroundColor(Color.rgb(12, 22, 35))
-        }
-        val label = TextView(this).apply {
-            text = "HOR脕RIO DE BRAS脥LIA"
-            textSize = 22f
-            letterSpacing = 0.18f
-            setTextColor(Color.rgb(242, 145, 48))
-            gravity = Gravity.CENTER
-        }
-        val time = TextView(this).apply {
-            text = "--:--:--"
-            textSize = 92f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-        }
-        val date = TextView(this).apply {
-            textSize = 28f
-            setTextColor(Color.rgb(225, 230, 238))
-            gravity = Gravity.CENTER
-        }
-        panel.addView(label)
-        panel.addView(time)
-        panel.addView(date)
-        root.addView(panel, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-        clockPanel = panel
-        displayOnly(panel)
-        val timeFormat = SimpleDateFormat("HH:mm:ss", Locale("pt", "BR")).apply {
-            timeZone = TimeZone.getTimeZone("America/Sao_Paulo")
-        }
-        val dateFormat = SimpleDateFormat("EEEE, dd 'de' MMMM 'de' yyyy", Locale("pt", "BR")).apply {
-            timeZone = TimeZone.getTimeZone("America/Sao_Paulo")
-        }
-        val updater = object : Runnable {
-            override fun run() {
-                val now = Date()
-                time.text = timeFormat.format(now)
-                date.text = dateFormat.format(now).replaceFirstChar { it.uppercase(Locale("pt", "BR")) }
-                handler.postDelayed(this, 1000L)
-            }
-        }
-        clockUpdate = updater
-        updater.run()
-        val timer = Runnable { nextMedia() }
-        imageTimer = timer
-        handler.postDelayed(timer, duration * 1000L)
-    }
-
-    private fun createVideoPlayer(): ExoPlayer {
-        val token = deviceToken ?: throw IllegalStateException("TV sem token")
-        val headers = mapOf(
-            "Authorization" to "Bearer $token",
-            "apikey" to supabaseAnonKey
+        handler.postDelayed(
+            timer,
+            duration * 1000L
         )
+    }
+
+    // Reconhece os formatos mais comuns enviados pela programação.
+    private fun isVideoMedia(mediaType: String, mediaUrl: String): Boolean {
+        val type = mediaType.trim().lowercase()
+        if (type == "video" || type.startsWith("video/")) return true
+        if (type in listOf("mp4", "m4v", "mov", "mkv", "webm", "avi", "mpeg", "mpg")) return true
+
+        // Alguns cadastros guardam o MIME type completo ou uma URL com parâmetros.
+        val path = try {
+            URL(mediaUrl).path.lowercase()
+        } catch (_: Exception) {
+            mediaUrl.substringBefore('?').substringBefore('#').lowercase()
+        }
+        return listOf(".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mpeg", ".mpg")
+            .any { path.endsWith(it) }
+    }
+
+    // Cria e prepara um player de vídeo. O token da TV só é enviado ao Supabase;
+    // ele nunca deve ser enviado ao Google Drive ou a outro servidor externo.
+    private fun createVideoPlayer(mediaUrl: String): ExoPlayer {
+        val headers = mutableMapOf<String, String>()
+        val mediaHost = try { URL(mediaUrl).host.lowercase() } catch (_: Exception) { "" }
+        if (mediaHost == "epptcultindwvzcbltgw.supabase.co" || mediaHost.endsWith(".supabase.co")) {
+            val token = deviceToken ?: throw Exception("TV não ativada.")
+            headers["Authorization"] = "Bearer $token"
+            headers["apikey"] = supabaseAnonKey
+        }
+
         val httpFactory = DefaultHttpDataSource.Factory()
             .setDefaultRequestProperties(headers)
+            .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(20000)
             .setReadTimeoutMs(60000)
+
+        val mediaSourceFactory =
+            DefaultMediaSourceFactory(httpFactory)
+
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(mediaSourceFactory)
             .build()
+
         player.addListener(object : Player.Listener {
-            override fun onRenderedFirstFrame() {
-                if (player === exoPlayer) {
-                    displayOnly(playerView)
+
+            override fun onPlaybackStateChanged(
+                playbackState: Int
+            ) {
+                if (exoPlayer === player && playbackState == Player.STATE_READY) {
                     status.visibility = View.GONE
                 }
-            }
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED && player === exoPlayer) {
+                if (
+                    playbackState == Player.STATE_ENDED &&
+                    exoPlayer === player
+                ) {
                     nextMedia()
                 }
             }
-            override fun onPlayerError(error: PlaybackException) {
-                if (player === exoPlayer) {
-                    status.text = "Erro no v铆deo: ${error.message ?: "falha de reprodu莽茫o"}"
+
+            override fun onPlayerError(
+                error: PlaybackException
+            ) {
+                // Se o erro ocorreu no player antecipado,
+                // descarta-o para tentar carregar novamente.
+                if (nextVideoPlayer === player) {
+                    nextVideoPlayer = null
+                    preloadedVideoIndex = -1
+                    player.release()
+                    return
+                }
+
+                if (exoPlayer === player) {
+                    val detail = error.cause?.message ?: error.message ?: "falha de reprodução"
+                    status.text = "Não foi possível reproduzir este vídeo: $detail"
+
                     status.visibility = View.VISIBLE
-                    handler.postDelayed({ nextMedia() }, 1500)
-                } else if (player === preloadedVideoPlayer) {
-                    preloadedVideoPlayer?.release()
-                    preloadedVideoPlayer = null
-                    preloadedVideoUrl = null
+
+                    handler.postDelayed({
+                        if (exoPlayer === player) {
+                            nextMedia()
+                        }
+                    }, 2000)
                 }
             }
         })
+
+        player.setMediaItem(MediaItem.fromUri(mediaUrl))
+        player.prepare()
+
         return player
     }
 
-    // Prepara o pr贸ximo v铆deo em um segundo ExoPlayer enquanto o atual ainda toca.
-    // Assim a conex茫o e o buffer inicial s茫o feitos antes da troca de an煤ncio.
-    private fun preloadNextVideo() {
-        if (playingRandom || playlist.length() < 2) return
-        val nextIndex = (currentIndex + 1) % playlist.length()
-        val next = playlist.optJSONObject(nextIndex) ?: return
-        if (next.optString("media_type", "").lowercase() != "video") return
-        val url = next.optString("media_url", "")
-        if (url.isBlank() || url == preloadedVideoUrl) return
+    private fun playVideo(mediaUrl: String) {
+        val index = currentIndex
+
         try {
-            preloadedVideoPlayer?.release()
-            preloadedVideoPlayer = createVideoPlayer().also { p ->
-                preloadedVideoUrl = url
-                p.setMediaItem(MediaItem.fromUri(url))
-                p.prepare()
-                p.playWhenReady = false
+            val player = if (
+                preloadedVideoIndex == index &&
+                nextVideoPlayer != null
+            ) {
+                val prepared = nextVideoPlayer!!
+                nextVideoPlayer = null
+                preloadedVideoIndex = -1
+                prepared
+            } else {
+                createVideoPlayer(mediaUrl)
             }
-        } catch (_: Exception) {
-            preloadedVideoPlayer?.release()
-            preloadedVideoPlayer = null
-            preloadedVideoUrl = null
+
+            exoPlayer = player
+            imageView.visibility = View.GONE
+            playerView.player = player
+            playerView.visibility = View.VISIBLE
+            status.text = "Carregando vídeo..."
+            status.visibility = View.VISIBLE
+
+            player.playWhenReady = true
+            preloadNextMedia()
+
+        } catch (e: Exception) {
+            status.text = "Erro ao iniciar vídeo: ${e.message}"
+            status.visibility = View.VISIBLE
+
+            handler.postDelayed({
+                if (exoPlayer == null) {
+                    nextMedia()
+                }
+            }, 2000)
         }
     }
 
-    private fun switchToPreloadedVideo(url: String, next: ExoPlayer) {
-        if (preloadedVideoPlayer !== next || preloadedVideoUrl != url) return
-        val old = exoPlayer
-        exoPlayer = next
-        preloadedVideoPlayer = null
-        preloadedVideoUrl = null
-        pendingVideoUrl = null
-        playerView.player = next
-        next.playWhenReady = true
-        old?.release()
-    }
+    private fun preloadNextMedia() {
+        if (playlist.length() <= 1) return
 
-    private fun playVideo(mediaUrl: String) {
-        try {
-            status.visibility = View.GONE
-            val readyNext = if (preloadedVideoUrl == mediaUrl) preloadedVideoPlayer else null
-            if (readyNext != null) {
-                if (readyNext.playbackState == Player.STATE_READY) {
-                    switchToPreloadedVideo(mediaUrl, readyNext)
-                } else {
-                    // Mant茅m o 煤ltimo quadro do v铆deo anterior at茅 o pr贸ximo estar pronto.
-                    pendingVideoUrl = mediaUrl
-                    readyNext.addListener(object : Player.Listener {
-                        override fun onPlaybackStateChanged(playbackState: Int) {
-                            if (playbackState == Player.STATE_READY && pendingVideoUrl == mediaUrl) {
-                                switchToPreloadedVideo(mediaUrl, readyNext)
+        val nextIndex = (currentIndex + 1) % playlist.length()
+        val item = playlist.optJSONObject(nextIndex) ?: return
+        val mediaUrl = item.optString("media_url", "")
+        val mediaType = item.optString("media_type", "").lowercase()
+
+        if (mediaUrl.isEmpty()) return
+
+        when {
+            mediaType == "image" || mediaType.startsWith("image/") -> {
+                nextVideoPlayer?.release()
+                nextVideoPlayer = null
+                preloadedVideoIndex = -1
+
+                if (preloadedImageIndex == nextIndex &&
+                    preloadedBitmap != null
+                ) return
+
+                preloadedImageIndex = nextIndex
+                preloadedBitmap = null
+
+                executor.execute {
+                    try {
+                        val bitmap = downloadBitmap(mediaUrl)
+
+                        runOnUiThread {
+                            if (currentIndex != nextIndex) {
+                                preloadedBitmap = bitmap
+                                preloadedImageIndex = nextIndex
                             }
                         }
-                    })
+                    } catch (_: Exception) {
+                        runOnUiThread {
+                            if (preloadedImageIndex == nextIndex) {
+                                preloadedImageIndex = -1
+                                preloadedBitmap = null
+                            }
+                        }
+                    }
                 }
-            } else {
-                preloadedVideoPlayer?.release()
-                preloadedVideoPlayer = null
-                preloadedVideoUrl = null
-                pendingVideoUrl = null
-                val player = exoPlayer ?: createVideoPlayer().also { exoPlayer = it; playerView.player = it }
-                playerView.player = player
-                player.setMediaItem(MediaItem.fromUri(mediaUrl))
-                player.prepare()
-                player.playWhenReady = true
             }
-            preloadNextVideo()
-            prefetchNextImage()
-        } catch (e: Exception) {
-            status.text = "Erro no v铆deo: ${e.message}"
-            status.visibility = View.VISIBLE
-            handler.postDelayed({ nextMedia() }, 1500)
+
+            isVideoMedia(mediaType, mediaUrl) -> {
+                preloadedBitmap = null
+                preloadedImageIndex = -1
+
+                if (preloadedVideoIndex == nextIndex &&
+                    nextVideoPlayer != null
+                ) return
+
+                nextVideoPlayer?.release()
+                nextVideoPlayer = null
+                preloadedVideoIndex = -1
+
+                try {
+                    val preparedPlayer = createVideoPlayer(mediaUrl)
+                    nextVideoPlayer = preparedPlayer
+                    preloadedVideoIndex = nextIndex
+                } catch (_: Exception) {
+                    nextVideoPlayer = null
+                    preloadedVideoIndex = -1
+                }
+            }
         }
     }
 
     private fun nextMedia() {
-        imageTimer?.let { handler.removeCallbacks(it) }
-        imageTimer = null
-        if (playingRandom) {
-            playingRandom = false
-            playCurrent()
-            return
-        }
         if (playlist.length() == 0) {
             showEmptyPlaylist()
             return
         }
-        adsSinceRandom++
-        currentIndex++
-        if (currentIndex >= playlist.length()) currentIndex = 0
-        if (tryPlayRandom()) return
-        playCurrent()
-    }
 
-    private fun playRandomOnly() {
-        val candidates = (0 until randomPlaylist.length()).mapNotNull { randomPlaylist.optJSONObject(it) }
-        if (candidates.isEmpty()) { showEmptyPlaylist(); return }
-        var choices = candidates.filter { it.optString("schedule_id") != lastRandomScheduleId }
-        if (choices.isEmpty()) choices = candidates
-        val chosen = choices.random()
-        playingRandom = true
-        lastRandomScheduleId = chosen.optString("schedule_id")
-        lastRandomAt = System.currentTimeMillis()
-        playItem(chosen)
-    }
-
-    private fun tryPlayRandom(): Boolean {
-        if (randomPlaylist.length() == 0) return false
-        val now = System.currentTimeMillis()
-        val eligible = mutableListOf<JSONObject>()
-        for (i in 0 until randomPlaylist.length()) {
-            val item = randomPlaylist.optJSONObject(i) ?: continue
-            val mode = item.optString("random_mode", "none")
-            val due = when (mode) {
-                "interval" -> {
-                    val minutes = item.optInt("random_interval_minutes", 10).coerceAtLeast(1)
-                    now - lastRandomAt >= minutes * 60_000L
-                }
-                "count" -> adsSinceRandom >= item.optInt("random_after_items", 5).coerceAtLeast(1)
-                else -> false
-            }
-            if (due) eligible.add(item)
+        imageTimer?.let {
+            handler.removeCallbacks(it)
         }
-        if (eligible.isEmpty()) return false
-        var choices = eligible.filter { it.optString("schedule_id") != lastRandomScheduleId }
-        if (choices.isEmpty()) choices = eligible
-        val chosen = choices.random()
-        playingRandom = true
-        lastRandomScheduleId = chosen.optString("schedule_id")
-        lastRandomAt = now
-        adsSinceRandom = 0
-        playItem(chosen)
-        return true
+        imageTimer = null
+
+        currentIndex = (currentIndex + 1) % playlist.length()
+        playCurrent()
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
 
+        imageTimer?.let {
+            handler.removeCallbacks(it)
+        }
+        imageTimer = null
+
         exoPlayer?.release()
         exoPlayer = null
-        preloadedImageBitmap?.recycle()
-        preloadedImageBitmap = null
-        preloadedImageUrl = null
-        preloadedVideoPlayer?.release()
-        preloadedVideoPlayer = null
-        preloadedVideoUrl = null
-        pendingVideoUrl = null
-        webView.destroy()
+
+        nextVideoPlayer?.release()
+        nextVideoPlayer = null
 
         executor.shutdownNow()
+
         super.onDestroy()
     }
 }
