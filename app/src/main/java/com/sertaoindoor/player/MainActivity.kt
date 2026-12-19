@@ -75,6 +75,7 @@ class MainActivity : Activity() {
     private var lastRandomScheduleId = ""
     private var imageTimer: Runnable? = null
     private var activeVideoDurationMs: Long = 0L
+    private var playbackGeneration: Long = 0L
     private var lastPlaylistSignature = ""
     @Volatile private var preloadedImageUrl: String? = null
     @Volatile private var preloadedImageBitmap: android.graphics.Bitmap? = null
@@ -398,8 +399,29 @@ class MainActivity : Activity() {
                 }
 
                 val result = JSONObject(response)
-                val newPlaylist = result.optJSONArray("playlist")
+                val receivedPlaylist = result.optJSONArray("playlist")
                     ?: JSONArray()
+
+                // Preserve the saved schedule order. If position is absent,
+                // retain the original order returned by the playlist endpoint.
+                val orderedEntries = (0 until receivedPlaylist.length())
+                    .mapNotNull { index ->
+                        receivedPlaylist.optJSONObject(index)?.let { item ->
+                            val position = when {
+                                item.has("position") && !item.isNull("position") ->
+                                    item.optInt("position", index)
+                                item.has("schedule_position") && !item.isNull("schedule_position") ->
+                                    item.optInt("schedule_position", index)
+                                else -> index
+                            }
+                            Triple(index, position, item)
+                        }
+                    }
+                    .sortedWith(compareBy<Triple<Int, Int, JSONObject>> { it.second }
+                        .thenBy { it.first })
+
+                val newPlaylist = JSONArray()
+                orderedEntries.forEach { newPlaylist.put(it.third) }
 
                 val device = result.optJSONObject("device")
 
@@ -575,6 +597,8 @@ class MainActivity : Activity() {
     }
 
     private fun playItem(item: JSONObject) {
+        playbackGeneration++
+        val thisGeneration = playbackGeneration
         val mediaUrl = item.optString("media_url", "")
         val mediaType = item.optString("media_type", "").lowercase()
         val webUrl = item.optString("web_url", mediaUrl)
@@ -584,7 +608,9 @@ class MainActivity : Activity() {
         if (mediaUrl.isBlank() && needsUrl) {
             status.text = "Mídia sem endereço: $title"
             status.visibility = View.VISIBLE
-            handler.postDelayed({ nextMedia() }, 1500)
+            handler.postDelayed({
+                if (thisGeneration == playbackGeneration) nextMedia()
+            }, 1500)
             return
         }
         status.visibility = View.GONE
@@ -1063,13 +1089,9 @@ class MainActivity : Activity() {
                 if (player === exoPlayer) {
                     displayOnly(playerView)
                     status.visibility = View.GONE
-                    startVideoDurationTimer(player)
                 }
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY && player === exoPlayer) {
-                    startVideoDurationTimer(player)
-                }
                 if (playbackState == Player.STATE_ENDED && player === exoPlayer) {
                     // Se o vídeo acabar antes do tempo configurado, mantém o último quadro
                     // visível. A troca é controlada pelo temporizador da duração escolhida.
@@ -1125,7 +1147,6 @@ class MainActivity : Activity() {
         playerView.player = next
         next.playWhenReady = true
         displayOnly(playerView)
-        startVideoDurationTimer(next)
         old?.release()
     }
 
@@ -1143,9 +1164,17 @@ class MainActivity : Activity() {
     private fun playVideo(mediaUrl: String, duration: Int) {
         try {
             status.visibility = View.GONE
-            activeVideoDurationMs = duration.coerceAtLeast(1) * 1000L
+            activeVideoDurationMs = 0L
             imageTimer?.let { handler.removeCallbacks(it) }
-            imageTimer = null
+            val thisGeneration = playbackGeneration
+            val durationTimer = Runnable {
+                if (thisGeneration == playbackGeneration) {
+                    imageTimer = null
+                    nextMedia()
+                }
+            }
+            imageTimer = durationTimer
+            handler.postDelayed(durationTimer, duration.coerceAtLeast(1) * 1000L)
             val readyNext = if (preloadedVideoUrl == mediaUrl) preloadedVideoPlayer else null
             if (readyNext != null) {
                 if (readyNext.playbackState == Player.STATE_READY) {
@@ -1155,7 +1184,10 @@ class MainActivity : Activity() {
                     pendingVideoUrl = mediaUrl
                     readyNext.addListener(object : Player.Listener {
                         override fun onPlaybackStateChanged(playbackState: Int) {
-                            if (playbackState == Player.STATE_READY && pendingVideoUrl == mediaUrl) {
+                            if (playbackState == Player.STATE_READY &&
+                                pendingVideoUrl == mediaUrl &&
+                                this@MainActivity.playbackGeneration == thisGeneration
+                            ) {
                                 switchToPreloadedVideo(mediaUrl, readyNext)
                             }
                         }
@@ -1177,13 +1209,18 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             status.text = "Erro no vídeo: ${e.message}"
             status.visibility = View.VISIBLE
-            handler.postDelayed({ nextMedia() }, 1500)
+            val thisGeneration = playbackGeneration
+            handler.postDelayed({
+                if (thisGeneration == playbackGeneration) nextMedia()
+            }, 1500)
         }
     }
 
     private fun nextMedia() {
         imageTimer?.let { handler.removeCallbacks(it) }
         imageTimer = null
+        pendingVideoUrl = null
+        playbackGeneration++
         if (playingRandom) {
             playingRandom = false
             playCurrent()
